@@ -1,6 +1,6 @@
 # Hole calibration
 
-Output for the app: `rcmdraw/config/hole_calibration.yaml` (proposal, to agree on):
+Output for the app: `rcmdraw/config/hole_calibration.local.yaml` (this PC, not tracked; the UI's Hole tab writes it) (proposal, to agree on):
 
 ```yaml
 centre_base_m: [x, y, z]        # hole centre c in the robot base frame: centre of the narrowest

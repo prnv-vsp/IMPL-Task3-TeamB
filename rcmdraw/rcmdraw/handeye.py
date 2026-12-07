@@ -99,11 +99,12 @@ class Charuco:
     lengths (mm, measured on the print); legacy: the pattern of OpenCV < 4.6 (boards with an even number of rows
     printed by older tools, e.g. calib.io with "legacy" ticked). Target frame: OpenCV's board frame (origin at the
     outer corner of the first square, x along the columns, y along the rows, z into the board). Defaults: the lab's
-    printed board (Calitar, 10 rows x 7 columns, 30 mm squares, 22 mm markers, 5x5 dictionary, first square black)."""
+    printed board (Calitar, 10 rows x 7 columns, 5x5 dictionary, first square black; nominal 30 / 22 mm, the print
+    measures 23.6 mm squares and 17.2 mm markers)."""
     squares_x: int = 7
     squares_y: int = 10
-    square_mm: float = 30.0
-    marker_mm: float = 22.0
+    square_mm: float = 23.6
+    marker_mm: float = 17.2
     dictionary: str = "DICT_5X5_100"
     legacy: bool = False
 
@@ -275,16 +276,33 @@ def solve(views: list[View], method: str = "best") -> Result:
     t_g2b = [v.T_base_flange[:3, 3] for v in views]
     R_t2c = [v.T_cam_target[:3, :3] for v in views]
     t_t2c = [v.T_cam_target[:3, 3] for v in views]
-    results = []
-    for name in (METHODS if method == "best" else [method]):
-        R, t = cv2.calibrateHandEye(R_g2b, t_g2b, R_t2c, t_t2c, method=METHODS[name])
-        X = np.eye(4)
-        X[:3, :3], X[:3, 3] = R, np.asarray(t).ravel()
-        d, ang = evaluate(views, X)
-        results.append((float(d.max()), name, X, d, ang))
-    spread, name, X, d, ang = min(results, key=lambda r: r[0])
     rr = rotation_range_deg(views)
+    same = [i + 1 for i in range(1, len(views))
+            if np.abs(views[i].T_base_flange - views[i - 1].T_base_flange).max() < 1e-5]
+    if same:
+        raise ValueError(f"View {', '.join(map(str, same))}: the robot pose did not change from the view before. Is "
+                         "the robot pose live (Robot mode: connected, no error)? Remove these views and add them again.")
+    results, failed = [], []
+    for name in (METHODS if method == "best" else [method]):
+        try:                          # a method can fail on poorly spread views ("does not converge", OpenCV)
+            R, t = cv2.calibrateHandEye(R_g2b, t_g2b, R_t2c, t_t2c, method=METHODS[name])
+            X = np.eye(4)
+            X[:3, :3], X[:3, 3] = R, np.asarray(t).ravel()
+            if not np.all(np.isfinite(X)):
+                raise ValueError("no finite solution")
+            d, ang = evaluate(views, X)
+            results.append((float(d.max()), name, X, d, ang))
+        except (cv2.error, ValueError, np.linalg.LinAlgError) as exc:
+            failed.append(f"{name}: {str(exc).strip().splitlines()[-1]}")
+    if not results:
+        raise ValueError(f"No hand-eye method found a solution ({'; '.join(failed)}). The views differ by only "
+                         f"{rr:.0f}° in orientation: tilt and turn the camera much more between the views (aim for "
+                         f"≥ {GOOD_ROTATION_DEG:.0f}°, about different axes), and check the ChArUco sizes.")
+    spread, name, X, d, ang = min(results, key=lambda r: r[0])
     warnings = []
+    if failed:
+        warnings.append(f"Not every method converged ({'; '.join(failed)}): the views are probably too similar. "
+                        "The result is from the others; more varied views make it safer.")
     if rr < GOOD_ROTATION_DEG:
         warnings.append(f"The views differ by only {rr:.0f}° in orientation: tilt and turn the camera more "
                         f"(≥ {GOOD_ROTATION_DEG:.0f}°) for a reliable result.")

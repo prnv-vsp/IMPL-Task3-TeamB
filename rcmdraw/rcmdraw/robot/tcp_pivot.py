@@ -21,8 +21,8 @@ Recording (Desk: FCI on; no other FCI program running, e.g. close the UI's robot
 The flange pose comes from the robot state: O_T_F = O_T_EE * inv(F_T_EE), so it does not depend on the end effector
 set in Desk. Result: the offset in the flange frame, the pen length along the flange z axis (= the setup's
 pen.length_mm, flange face -> tip), its sideways offset, and the corner point. Saved to
-config/tcp_pivot_calibration.local.yaml (not tracked); --save-setup also writes pen.length_mm into this PC's
-config/rcm_setup.local.yaml.
+config/tcp_pivot_calibration.local.yaml (not tracked); --save-setup also writes pen.length_mm and
+pen.tip_offset_mm into this PC's config/rcm_setup.local.yaml. The app does the same in Calibration -> TCP.
 """
 from __future__ import annotations
 
@@ -68,6 +68,24 @@ def orientation_spread_deg(R: np.ndarray) -> float:
     return best
 
 
+def warnings(r: dict, R) -> list[str]:
+    """What is doubtful about a solution (solve_pivot) from the orientations R."""
+    t, res, out = r["t"], r["residuals"], []
+    spread = orientation_spread_deg(np.asarray(R))
+    if spread < MIN_SPREAD_DEG:
+        out.append(f"The orientations are only {spread:.0f} deg apart: tilt more (20-40 deg, different directions), "
+                    "the length is badly determined.")
+    if r["sigma_min"] < 0.05:
+        out.append("The poses do not determine the offset (tilted about one axis only?). Add tilts about another "
+                   "axis.")
+    far = [i + 1 for i, e in enumerate(res) if e > max(3 * np.median(res), 0.002)]
+    if far:
+        out.append(f"Pose {', '.join(map(str, far))} far off the point: the tip slipped? Remove it and record again.")
+    if np.hypot(t[0], t[1]) > 0.002:
+        out.append("The tip is more than 2 mm off the flange axis: check that the pen sits straight in the tool.")
+    return out
+
+
 def report(R, p, names=None) -> dict:
     r = solve_pivot(R, p)
     t, c, res = r["t"], r["c"], r["residuals"]
@@ -83,15 +101,8 @@ def report(R, p, names=None) -> dict:
     print(f"  sideways offset from the flange axis: {np.hypot(t[0], t[1]) * 1e3:.2f} mm, "
           f"distance flange -> tip {np.linalg.norm(t) * 1e3:.1f} mm")
     print(f"Point touched (base frame) [m]: [{c[0]:+.4f}, {c[1]:+.4f}, {c[2]:+.4f}]")
-    if spread < MIN_SPREAD_DEG:
-        print(f"WARNING: the orientations are only {spread:.0f} deg apart: tilt more (20-40 deg, different "
-              "directions), the length is badly determined.")
-    if r["sigma_min"] < 0.05:
-        print("WARNING: the poses do not determine the offset (tilted about one axis only?). Add tilts about another "
-              "axis.")
-    if np.hypot(t[0], t[1]) > 0.002:
-        print("NOTE: the tip is more than 2 mm off the flange axis. rcmdraw takes the pen along the flange z axis: "
-              "check that the pen sits straight in the tool.")
+    for w in warnings(r, R):
+        print("WARNING:", w)
     return r
 
 
@@ -115,6 +126,11 @@ def _avg_pose(Ts):
     R = U @ np.diag([1, 1, np.linalg.det(U @ Vt)]) @ Vt     # closest rotation to the mean
     spread = float(np.max(np.linalg.norm(p - p.mean(axis=0), axis=1)))
     return R, p.mean(axis=0), spread
+
+
+def pose_from_states(states) -> tuple[np.ndarray, np.ndarray, float]:
+    """(R, p, spread m) of the flange averaged over robot states taken while the arm stands still."""
+    return _avg_pose([flange_pose(s) for s in states])
 
 
 def record(ip: str) -> tuple[list, list]:
@@ -188,12 +204,20 @@ def load_poses(path: Path):
     return [np.array(q["R"], float) for q in y["poses"]], [np.array(q["p"], float) for q in y["poses"]]
 
 
-def save_setup_length(length_m: float) -> None:
+def to_setup(setup: dict, t) -> None:
+    """The result into the setup: pen.length_mm (along the flange z axis) and pen.tip_offset_mm (x, y)."""
+    pen = setup.setdefault("pen", {})
+    pen["length_mm"] = round(float(t[2]) * 1e3, 2)
+    pen["tip_offset_mm"] = [round(float(t[0]) * 1e3, 2), round(float(t[1]) * 1e3, 2)]
+
+
+def save_setup_length(t) -> None:
     from .. import config
     setup = config.load_setup()
-    setup.setdefault("pen", {})["length_mm"] = round(length_m * 1e3, 2)
+    to_setup(setup, t)
     config.save_setup(setup)
-    print(f"pen.length_mm = {length_m * 1e3:.2f} written to {config.SETUP_LOCAL}")
+    print(f"pen.length_mm = {setup['pen']['length_mm']:.2f}, tip_offset_mm = {setup['pen']['tip_offset_mm']} written "
+          f"to {config.SETUP_LOCAL}")
 
 
 # ----------------------------------------------------------------------------- self-test
@@ -232,7 +256,7 @@ def main(argv=None) -> None:
     ap.add_argument("--out", type=Path, default=OUT, help="where to save the poses and the result")
     ap.add_argument("--resolve", type=Path, help="solve again from a saved file, no robot")
     ap.add_argument("--save-setup", action="store_true",
-                    help="write the pen length into this PC's config/rcm_setup.local.yaml (pen.length_mm)")
+                    help="write the result into this PC's config/rcm_setup.local.yaml (pen.length_mm, tip_offset_mm)")
     ap.add_argument("--selftest", action="store_true", help="no robot: synthetic poses, checks the maths")
     a = ap.parse_args(argv)
     if a.selftest:
@@ -244,7 +268,7 @@ def main(argv=None) -> None:
     if not a.resolve:
         save(a.out, Rs, ps, r)
     if a.save_setup:
-        save_setup_length(float(r["t"][2]))
+        save_setup_length(r["t"])
 
 
 if __name__ == "__main__":

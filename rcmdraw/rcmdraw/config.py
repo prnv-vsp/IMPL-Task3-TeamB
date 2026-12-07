@@ -17,7 +17,8 @@ ROOT = Path(__file__).resolve().parents[1]
 CONFIG_DIR = ROOT / "config"
 SETUP = CONFIG_DIR / "rcm_setup.yaml"                  # team values (tracked, with comments)
 SETUP_LOCAL = CONFIG_DIR / "rcm_setup.local.yaml"      # what the UI saves on this PC (not tracked), wins over SETUP
-HOLE = CONFIG_DIR / "hole_calibration.yaml"
+HOLE = CONFIG_DIR / "hole_calibration.local.yaml"     # this PC's hole calibration (not tracked)
+HOLE_OLD = CONFIG_DIR / "hole_calibration.yaml"       # where it was before (still read if there is no local file)
 SVG_DIR = ROOT / "svg"
 
 DEMO_HEIGHT_M = 0.220
@@ -51,9 +52,23 @@ def load_setup(path: Path | None = None, local: Path | None = None) -> dict:
     return d
 
 
-def save_setup(setup: dict, local: Path | None = None) -> None:
-    """Save to this PC's local file (the tracked team file keeps its comments; copy values there by hand)."""
-    Path(local or SETUP_LOCAL).write_text(yaml.safe_dump(setup, sort_keys=False))
+def save_setup(setup: dict, local: Path | None = None, team: Path | None = None) -> None:
+    """Save to this PC's local file (the tracked team file keeps its comments; copy values there by hand). Only the
+    values that differ from the team file go there (plus what was there before): so the hand-eye calibration and
+    the dimensions saved on this PC load on every start, and a later change of another value in the team file
+    (git pull) still comes through."""
+    base = load_setup(team or SETUP, Path("/nonexistent"))
+    old = _read(local or SETUP_LOCAL)
+    out: dict = {}
+    for section, values in setup.items():
+        if isinstance(values, dict) and isinstance(base.get(section), dict):
+            prev = old.get(section) if isinstance(old.get(section), dict) else {}
+            diff = {k: v for k, v in values.items() if k in prev or base[section].get(k) != v}
+            if diff:
+                out[section] = diff
+        elif section in old or base.get(section) != values:
+            out[section] = values
+    Path(local or SETUP_LOCAL).write_text(yaml.safe_dump(out, sort_keys=False))
 
 
 def limits(setup: dict) -> Limits:
@@ -73,7 +88,8 @@ def T_flange_camera(setup: dict):
 # ---------------------------------------------------------------- calibrations
 def load_hole(setup: dict, path: Path | None = None) -> Hole | None:
     """The hole calibration, or None if there is none yet."""
-    path = path or HOLE
+    if path is None:
+        path = HOLE if HOLE.exists() or not HOLE_OLD.exists() else HOLE_OLD
     if not Path(path).exists():
         return None
     return Hole.from_yaml(path, setup)
@@ -123,6 +139,14 @@ def pen_length(setup: dict, robot_ip: str = "") -> float | None:
     if is_sim(robot_ip):
         return SIM_PEN_LENGTH
     return _mm(setup["pen"].get("length_mm"))
+
+
+def pen_tip_xy(setup: dict, robot_ip: str = "") -> tuple[float, float]:
+    """Pen tip off the flange z axis (m, flange frame x, y), from the TCP calibration; 0 on the sim."""
+    xy = setup["pen"].get("tip_offset_mm")
+    if is_sim(robot_ip) or not xy:
+        return 0.0, 0.0
+    return float(xy[0]) / 1000, float(xy[1]) / 1000
 
 
 def geometry(board: BoardGeometry, hole: Hole, R_start=None) -> RcmGeometry:

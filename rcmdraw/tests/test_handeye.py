@@ -133,3 +133,36 @@ class CharucoTests(unittest.TestCase):
             Charuco(square_mm=20, marker_mm=25).check()
         with self.assertRaises(ValueError):
             self.BOARD.pose((np.zeros((3, 2)), np.arange(3)), K, None)
+
+
+class RobustSolveTests(unittest.TestCase):
+    """A hand-eye method that fails (OpenCV: "Algorithm doesn't converge") must not fail the calibration."""
+
+    def test_one_method_fails(self):
+        from unittest import mock
+        real = cv2.calibrateHandEye
+
+        def flaky(*a, method=None):
+            if method == cv2.CALIB_HAND_EYE_HORAUD:
+                raise cv2.error("Algorithm doesn't converge (complex eigen values)")
+            return real(*a, method=method)
+
+        with mock.patch.object(cv2, "calibrateHandEye", flaky):
+            r = solve(synthetic_views(10))
+        self.assertNotEqual(r.method, "Horaud")
+        self.assertTrue(any("Not every method converged" in w for w in r.warnings))
+
+    def test_all_fail_and_stale_pose_explained(self):
+        from unittest import mock
+
+        def broken(*a, method=None):
+            raise cv2.error("Algorithm doesn't converge (complex eigen values)")
+
+        views = synthetic_views(8)
+        with mock.patch.object(cv2, "calibrateHandEye", broken), self.assertRaises(ValueError) as cm:
+            solve(views)
+        self.assertIn("tilt and turn the camera", str(cm.exception))
+        stale = [View(views[0].T_base_flange, v.T_cam_target, v.markers, v.reproj_px) for v in views]
+        with self.assertRaises(ValueError) as cm:
+            solve(stale)
+        self.assertIn("robot pose did not change", str(cm.exception))

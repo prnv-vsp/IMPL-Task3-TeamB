@@ -84,7 +84,7 @@ def _connection() -> None:
 def _take_home() -> None:
     try:
         home.save(MONITOR.pose.q_deg, "taken from the robot")
-        state.flash("success", "Home pose saved (config/robot_home.json).")
+        state.flash("success", "Home pose saved (config/robot_home.local.json, this PC).")
     except ValueError as exc:
         state.flash("error", str(exc))
 
@@ -161,7 +161,7 @@ def _dimensions() -> None:
                                      0.5, help="0: straight hole, centre mid-plate. > 0: funnel, narrowest at the "
                                                "bottom face, the centre there (our printed plate: R5).")
             length = _num("Pen length, flange → tip (mm)", s["pen"].get("length_mm"), 50.0, 600.0, 1.0,
-                          help="Comes from the touch calibration through the hole.")
+                          help="From the TCP calibration (Calibration → TCP), or typed in.")
         with c2:
             clearance = st.number_input("Keep from the hole edge (mm)", 0.0, 10.0,
                                         float(s["hole"].get("min_clearance_mm", 0.1)), 0.05)
@@ -190,5 +190,5 @@ def _dimensions() -> None:
                    f"{2000 * h * np.tan(th):.0f} mm at {h * 1000:.0f} mm height.")
     else:
         st.caption("Enter the shaft diameter to see how far the hole lets the pen tilt.")
-    st.caption("Pen touch calibration through the hole: comes with the robot runner.")
+    st.caption("The pen length comes from the TCP calibration (Calibration → TCP).")
 
