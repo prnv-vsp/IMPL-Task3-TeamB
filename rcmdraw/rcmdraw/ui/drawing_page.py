@@ -159,6 +159,7 @@ def page() -> None:
         if ss.planned:
             _actions(demo)
             _live()
+            _camera_overlay(demo)
 
 
 def _start_job(board, hole, strokes, robot_ip: str, name: str, sim_reset: bool = False) -> None:
@@ -296,3 +297,56 @@ def _live() -> None:
         if running and not s.running:
             st.rerun()                         # finished: whole page (buttons) follows
     live()
+
+
+# ---------------------------------------------------------------- camera: where the drawing lands
+def _camera_overlay(demo: bool) -> None:
+    """The live camera image with the planned strokes in it (board calibration + robot pose + hand-eye), to check
+    before drawing where the pen will go."""
+    ss = st.session_state
+    ss.setdefault("cam_overlay", False)
+    with st.expander("Camera: where the drawing lands", expanded=ss.cam_overlay):
+        st.toggle("Show the drawing in the live camera", key="cam_overlay",
+                  help="Projects the planned strokes into the camera image with the board calibration, the robot "
+                       "pose and the hand-eye calibration. Magenta: the strokes; orange: the drawing circle; cyan "
+                       "rings: where the markers should be (on the detected markers if the calibrations are right); "
+                       "red cross: the hole and the board point below it.")
+        if not ss.cam_overlay:
+            return
+        if demo or config.is_sim(ss.robot_ip):
+            st.info("Needs the real setup: the board and hole calibrations, not the demo or the sim.")
+            return
+
+        @st.fragment(run_every=0.5)
+        def view():
+            from .. import calibration, camera
+            from ..robot.pose import MONITOR
+            from ..vision.overlay import draw
+            from ..handeye import detect
+            from ..vision.rectify import annotate
+            if MONITOR.raw is None:
+                st.info("Connect the robot (Robot mode): the camera pose comes from the robot pose.")
+                return
+            try:
+                f = camera.frame(ss.camera_source)
+            except camera.NotAvailable as exc:
+                st.info(f"No camera: {exc}")
+                return
+            if f is None or f.K is None:
+                st.caption("Waiting for the camera …")
+                return
+            if camera.is_sim(f):
+                st.info("The simulated camera does not show the real board: plug in the D435.")
+                return
+            T_fc = config.T_flange_camera(ss.setup)
+            if T_fc is None:
+                st.warning("No hand-eye calibration: the overlay uses the old hand mount and is wrong.")
+            board, geom, _ = state.geometry()
+            img = annotate(f.image, detect(f.image))
+            centre = circle_centre_mm(board, geom)
+            img, inside = draw(img, f.K, f.dist, calibration.camera_pose(MONITOR.raw, T_fc), board, ss.planned[1],
+                               centre, float(ss.diameter_mm), geom.c)
+            st.image(img, width="stretch",
+                     caption=f"{f.source} · magenta: the drawing ({inside} points in view), orange: the drawing "
+                             "circle, cyan: expected marker centres, red: the hole and the point below it")
+        view()

@@ -120,6 +120,19 @@ class RunnerTests(unittest.TestCase):
         _, log0, _ = run_rcm_plan(lambda: off, plan, lambda: False, rs.push_n, Safety(rcm_gain=0.0))
         self.assertGreater(np.median(log0.arrays()["rcm_mm"][log0.arrays()["t"] > 5.0]), 0.3)
 
+    def test_never_jumps_at_the_start(self):
+        """The plan built from a stale pose (the flange taken for the tip, 290 mm along the pen): no move at all."""
+        board, hole, geom, T0, plan, rs = setup()
+        T_arm = T0.copy()
+        T_arm[:3, 3] -= 0.29 * T0[:3, 2]                    # the arm's real tip is the pen length further on
+        arm = Arm(T_arm)
+        reason, log, _ = run_rcm_plan(lambda: arm, plan, lambda: False, rs.push_n)
+        self.assertIn("SAFETY STOP", reason)
+        self.assertIn("not moved", reason)
+        self.assertEqual(arm.cmds, 1)
+        self.assertTrue(arm.finished)
+        self.assertTrue(np.allclose(arm.T, T_arm))          # the only command: hold where it is
+
     def test_stop_request(self):
         board, hole, geom, T0, plan, rs = setup()
         arm = Arm(T0)

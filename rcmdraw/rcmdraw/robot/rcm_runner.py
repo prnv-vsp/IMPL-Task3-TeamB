@@ -41,6 +41,12 @@ class Safety:
     rcm_grace_s: float = 0.05        # the RCM error must stay above the limit this long (one noisy tick is no stop)
     rcm_gain: float = 20.0           # 1/s: RCM feedback (0: off)
     rcm_max_corr_mm: float = 2.0     # the RCM feedback shifts the pose at most this far
+    max_start_jump_mm: float = 2.0   # the first command this far from the robot's commanded pose: stop, no move
+    max_start_off_mm: float = 20.0   # ... or this far from the measured one (a stale pose; sag is a few mm)
+    max_start_jump_deg: float = 5.0
+    rcm_tau_s: float = 0.05          # the measured RCM error is low-pass filtered for the feedback (noise)
+    rcm_omega: float = 30.0          # rad/s: the feedback shift follows through a critically damped 2nd-order
+                                     #   filter, so the commanded pose has no velocity / acceleration steps
 
 
 def axial_stop(push_n: float) -> float:
@@ -91,10 +97,12 @@ def run_rcm_plan(ctrl_start, plan: RcmPlan, stop_requested, push_n: float | None
         limiter = ContactForceLimiter(height=lambda lift: float(lift), normal=1.0, target=push_n)
     ctrl = ctrl_start()
     t, i, reason = 0.0, 0, "done"
+    first = True
     air_ax, air_lat, base_ax, base_lat = [], [], None, None
     ax_f = lat_f = 0.0                                          # filtered, above the in-air values
     rcm_over = 0.0
     corr = np.zeros(3)                                          # RCM feedback: shift of the commanded pose (m)
+    corr_ref, corr_v, d_f = np.zeros(3), np.zeros(3), None      # its target (integral), rate, filtered error
     log = RunLog()
     while True:
         state, period = ctrl.readOnce()
@@ -102,6 +110,21 @@ def run_rcm_plan(ctrl_start, plan: RcmPlan, stop_requested, push_n: float | None
         t += dt
         T = as_T(state.O_T_EE)
         a = T[:3, 2]                                            # pen direction (tool z, towards the tip)
+        if first:                                              # never jump: the plan must start where the arm is
+            first = False
+            p0, R0, _ = plan(0.0)
+            Tc0 = as_T(state.O_T_EE_c) if hasattr(state, "O_T_EE_c") else T
+            for ref, lim_mm, what in ((Tc0, safety.max_start_jump_mm, "commanded"),
+                                      (T, safety.max_start_off_mm, "measured")):
+                jump_mm = float(np.linalg.norm(np.asarray(p0) - ref[:3, 3]) * 1000)
+                jump_deg = float(np.degrees(np.arccos(np.clip((np.trace(np.asarray(R0).T @ ref[:3, :3]) - 1) / 2,
+                                                              -1, 1))))
+                if jump_mm > lim_mm or jump_deg > safety.max_start_jump_deg:
+                    cmd = plf.CartesianPose(to_flat(Tc0))       # hold the commanded pose, end the motion
+                    cmd.motion_finished = True
+                    ctrl.writeOnce(cmd)
+                    return (f"SAFETY STOP: the plan starts {jump_mm:.0f} mm / {jump_deg:.0f}° away from the {what} pose "
+                            f"(> {lim_mm:g} mm / {safety.max_start_jump_deg:g}°): not moved"), log, limiter
         F = np.asarray(state.O_F_ext_hat_K, float).ravel()[:3]
         f_ax = abs(float(F @ a))
         f_lat = float(np.linalg.norm(F - (F @ n_board) * n_board))
@@ -118,10 +141,16 @@ def run_rcm_plan(ctrl_start, plan: RcmPlan, stop_requested, push_n: float | None
         through = clock.tau >= plan.approach_s                  # the free approach above the plate is not checked
         if through and safety.rcm_gain > 0:
             d = c - T[:3, 3]
-            corr += safety.rcm_gain * dt * (d - (d @ a) * a)    # move the axis towards c (across the axis)
-            n = float(np.linalg.norm(corr))
+            d = d - (d @ a) * a                                 # the axis offset from c (across the axis)
+            d_f = d if d_f is None else d_f + min(dt / safety.rcm_tau_s, 1.0) * (d - d_f)
+            corr_ref += safety.rcm_gain * dt * d_f              # integral: move the axis towards c
+            n = float(np.linalg.norm(corr_ref))
             if n > safety.rcm_max_corr_mm / 1000:
-                corr *= safety.rcm_max_corr_mm / 1000 / n
+                corr_ref *= safety.rcm_max_corr_mm / 1000 / n
+        if safety.rcm_gain > 0:                                 # smooth: no velocity / acceleration steps
+            w = safety.rcm_omega
+            corr_v += dt * (w * w * (corr_ref - corr) - 2 * w * corr_v)
+            corr += dt * corr_v
         rcm_over = rcm_over + dt if through and rcm > safety.max_rcm_mm else 0.0
 
         if clock.t_stop is None:
