@@ -11,3 +11,6 @@ simulation/.sim_state.json
 simulation/.sim_viewer
 RCMDraw.desktop
 offline_wheels/
+
+# sim results (draw.py)
+simulation/out/

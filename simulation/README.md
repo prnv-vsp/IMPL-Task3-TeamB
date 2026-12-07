@@ -14,7 +14,29 @@ python test_model.py        # headless check -> ALL PASSED
 python view.py              # viewer, pen through the hole (keys below)
 python view.py --tip-from-flange 0.34   # other pen length: flange face -> tip (m)
 python view.py --no-hole    # without the plate: ENTER puts the pen tip on the board <-> 6 cm above it
+python draw.py              # draws ../rcmdraw/svg/robot-face.svg through the hole, live (ink on the board)
+python draw.py --headless --svg ../rcmdraw/svg/impl-heart.svg   # no window: report + out/<name>_top.png, _3d.png, .mp4
 ```
+
+## Drawing through the hole (`draw.py`)
+
+How it draws without touching or moving the stand:
+
+1. **The app's plan.** The SVG goes through the team's pipeline (`rcmdraw`): strokes scaled into the 150 mm circle,
+   the app's workspace check (tube clearance, circle, flange above the plate), then `rcm_strokes_plan`: insert upright
+   through the hole, per stroke travel retracted / lower / press / draw / lift, pull out. Every pose has the pen axis
+   through the hole centre c, so the tube stays centred in the hole.
+2. **Stiff tracking with torques only**, as the team's runner does with Franka's Cartesian pose controller: task-space
+   control at the pen tip with the arm's mass matrix (15 Hz in all 6 directions), gravity and Coriolis compensation,
+   joint friction compensation for the planned joint velocities, a weak posture hold in the null space. Along the pen
+   axis, force control as in the team's runner (`rcm_runner.py`): while pressing, the target moves along the axis
+   until the push is the planned force (1 N).
+3. **Monitors**: every contact with the plate or legs and its force, the tube's distance to the hole edge, the pen
+   axis's distance from c, the tracking error, the push on the board, and the ink (where the tip presses the board).
+
+Result for robot-face.svg (6 strokes, 576 mm, 71 s, up to 17.5° tilt): **0 contacts with the stand (0 N)**, tube at
+least 0.30 mm from the hole edge, pen axis within 0.15 mm of c, tracking within 0.32 mm, push up to 1.2 N, ink within
+0.45 mm (mean) of the planned strokes. The stand is fixed in the sim; 0 N on it means nothing would push it.
 
 Viewer keys: **ENTER** pen on the board <-> lifted 10 mm along its axis; **SPACE** next tip point:
 below the hole, then 8 points on the default 150 mm drawing circle (tilt 18.8°). Every pose keeps
@@ -30,6 +52,7 @@ the clearance to the plate (and any contact with it).
 | `board.py` | Board frame from `calib/board.yaml` (base <-> board coordinates) |
 | `hole.py` | Hole from `calib/hole.yaml`; `rcm_pose(...)`: tip pose with the pen axis through the hole centre (docs/PLAN.md) |
 | `view.py` | Viewer (kinematic: the arm is posed by IK, no physics) |
+| `draw.py` | Draws an SVG through the hole in the physics sim (the app's plan, torque control, ink, contact monitors) |
 | `test_model.py` | Builds the model, checks tool length, reach through the hole (joint limits, clearance against the app's funnel formula, flange height), hole-edge contact and that physics steps |
 | `calib/board.yaml` | Board pose in the robot base frame |
 | `calib/hole.yaml` | Hole centre c and plate normal in the robot base frame (format of `hole_calibration/README.md`) |
@@ -62,7 +85,7 @@ with 0.1 mm left; `draw_circle.max_mm: 200` in the setup cannot be drawn with th
 | Name | Kind | What |
 |---|---|---|
 | `tcp` | site | pen tip, the point to control. Its z axis points out of the tip |
-| `pen_tip` | geom | contact sphere at the tip (r 4 mm, friction 0.3) |
+| `pen_tip` | geom | contact sphere at the tip (r 4 mm, friction 0.3, compliant like a felt tip, so the contact stays steady while sliding) |
 | `tool_disc`, `tube`, `pen` | geom | tool collision shapes (disc and tube hidden, group 3). `tool_mesh` is the CAD tool (visual) |
 | `board` | geom | board box, top face = drawing plane |
 | `hole` | site | hole centre c (the RCM point); its z axis is the plate normal |
@@ -91,8 +114,8 @@ A real `hole_calibration.yaml` in the same format can replace the file.
 at least 0.17 mm clearance for the tube, and the flange disc ≥ 91 mm from the plate (setup: 30 mm) (`test_model.py`).
 
 ## What is not in it (yet)
-- No controller: the viewer poses the arm with IK. For physics, step `mujoco.mj_step` with torques in `data.ctrl[:7]`.
-- No ink on the board, no camera.
+- `view.py` poses the arm with IK; `draw.py` has the physics and the controller. Neither is the app's runner yet.
+- No camera.
 - The masses and the pen diameter are estimates (MEASURE in `config.py`).
 - No insertion move: the viewer starts with the tube already through the hole (the pen and the Ø 19 tube do pass
   the Ø 21 hole from above, with 1 mm per side).
