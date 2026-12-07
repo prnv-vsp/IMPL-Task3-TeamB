@@ -164,5 +164,84 @@ class RunnerTests(unittest.TestCase):
         self.assertEqual(RcmSettings(**job["settings"]), rs)
 
 
+class _ArmWithC(Arm):
+    """Arm + the state fields run_draw reads (commanded pose, F_T_EE, NE_T_EE)."""
+
+    def readOnce(self):
+        s, d = super().readOnce()
+        s.O_T_EE_c = list(s.O_T_EE)
+        return s, d
+
+
+class FakeRobot:
+    """The robot object run_draw gets from connect(): records the impedances set and the controller mode."""
+
+    def __init__(self, T0):
+        self.arm = _ArmWithC(T0)
+        self.mode, self.calls = None, []
+
+    def read_once(self):
+        s, _ = self.arm.readOnce()
+        s.F_T_EE = list(np.eye(4).ravel(order="F"))
+        s.NE_T_EE = list(np.eye(4).ravel(order="F"))
+        return s
+
+    def set_cartesian_impedance(self, K):
+        self.calls.append("cartesian_impedance")
+
+    def set_joint_impedance(self, K):
+        self.calls.append("joint_impedance")
+
+    def set_EE(self, T):
+        pass
+
+    def start_cartesian_pose_control(self, mode):
+        self.mode = mode
+        return self.arm
+
+
+class ControlModeTests(unittest.TestCase):
+    """run_draw: control "position" = the robot's joint impedance controller, no force control along the pen;
+    "impedance" (default, the UI) = Cartesian impedance with force control."""
+
+    def _run(self, control, rs=None):
+        import threading
+        import pylibfranka as plf
+        from rcmdraw.robot import jobs
+        board, hole, geom, T0, plan, rs = setup(rs=rs)
+        job = draw_job(board, hole, [Stroke(points=[(140, 150), (160, 150)])], rs, 0.33, control=control)
+        job["robot_ip"] = "fake"
+        robot, statuses, logs = FakeRobot(T0), [], []
+        old = jobs.connect
+        jobs.connect = lambda ip, log: robot
+        try:
+            jobs.run_draw(job, lambda **kw: statuses.append(kw), logs.append, threading.Event())
+        finally:
+            jobs.connect = old
+        final = [s for s in statuses if "state" in s][-1]
+        return robot, final, logs, plf
+
+    def test_position_control(self):
+        robot, final, logs, plf = self._run("position", RcmSettings(speed=0.03, depth=0.0))
+        self.assertEqual(final["state"], "done", final)
+        self.assertEqual(robot.mode, plf.ControllerMode.JointImpedance)
+        self.assertIn("joint_impedance", robot.calls)
+        self.assertNotIn("cartesian_impedance", robot.calls)
+        self.assertTrue(any("POSITION control" in t and "no force control" in t for t in logs), logs)
+        self.assertTrue(any("force control: mean" in t for t in logs) is False)
+
+    def test_impedance_control_is_the_default(self):
+        robot, final, logs, plf = self._run("impedance")
+        self.assertEqual(final["state"], "done", final)
+        self.assertEqual(robot.mode, plf.ControllerMode.CartesianImpedance)
+        self.assertIn("cartesian_impedance", robot.calls)
+        self.assertTrue(any("force control: mean" in t for t in logs), logs)
+
+    def test_unknown_control_is_refused(self):
+        board, hole, geom, T0, plan, rs = setup()
+        with self.assertRaises(ValueError):
+            draw_job(board, hole, [Stroke(points=[(140, 150), (160, 150)])], rs, 0.33, control="admittance")
+
+
 if __name__ == "__main__":
     unittest.main()
