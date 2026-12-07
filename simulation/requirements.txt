@@ -1,0 +1,4 @@
+mujoco>=3.3          # tested with 3.6.0
+numpy
+pyyaml
+opencv-python>=4.7   # optional: ArUco markers on the board texture (without it: plain black squares)
