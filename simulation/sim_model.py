@@ -11,20 +11,26 @@ Names to use from code:
   qpos[:7], ctrl[:7]  arm joints / joint torques
 """
 import struct
+import sys
 
 import mujoco
 import numpy as np
 
 import config as C
 from board import Board
-from hole import Hole, rot_min
+from hole import Hole, rcm_pose, rot_min
 
 _VISUAL = dict(contype=0, conaffinity=0, group=2)
 _CONTACT = dict(friction=[0.3, 0.005, 0.0001], solref=[0.02, 1.5], priority=1)
 _CYL = mujoco.mjtGeom.mjGEOM_CYLINDER
 
 
-def build_model(board: Board, hole: Hole | None = None, tip_from_flange=C.TIP_FROM_FLANGE) -> mujoco.MjModel:
+def build_model(
+    board: Board,
+    hole: Hole | None = None,
+    tip_from_flange=C.TIP_FROM_FLANGE,
+    drawing_circle_diameter=C.DRAW_CIRCLE_DEFAULT,
+) -> mujoco.MjModel:
     """hole=None: no plate. tip_from_flange: flange face -> pen tip (the pen sticks out of the tube)."""
     spec = mujoco.MjSpec.from_file(str(C.FR3_XML))
     spec.option.timestep = C.DT
@@ -36,7 +42,7 @@ def build_model(board: Board, hole: Hole | None = None, tip_from_flange=C.TIP_FR
     world = spec.worldbody
     world.add_light(pos=[0.4, -0.4, 2.0], dir=[0, 0, -1])
     world.add_light(pos=[1.5, 0.5, 1.0], dir=[-1, -0.3, -0.6], diffuse=[0.4] * 3)
-    _add_board(spec, board, hole)
+    _add_board(spec, board, hole, drawing_circle_diameter)
     if hole is not None:
         _add_hole_plate(spec, board, hole)
 
@@ -62,7 +68,37 @@ def build_model(board: Board, hole: Hole | None = None, tip_from_flange=C.TIP_FR
     return spec.compile()
 
 
-def _add_board(spec, board, hole=None):
+def max_circle_diameter(board: Board, hole: Hole) -> float:
+    """Largest configured safe circle, using the same planner geometry as the robot application."""
+    app_board, geom = rcmdraw_geometry(board, hole)
+    from rcmdraw.layout import maximum_safe_circle_stroke
+    from rcmdraw.robot.rcm import Limits
+
+    limits = Limits(circle_diameter=C.DRAW_CIRCLE_MAX, shaft_diameter=C.TUBE_DIAMETER,
+                    min_clearance=C.MIN_CLEARANCE)
+    return maximum_safe_circle_stroke(app_board, geom, limits)[1]
+
+
+def rcmdraw_geometry(board: Board, hole: Hole):
+    """Adapt simulation calibration objects to the shared drawing and RCM planner types."""
+    app_root = str(C.REPO / "rcmdraw")
+    if app_root not in sys.path:
+        sys.path.insert(0, app_root)
+    from rcmdraw.board import BoardGeometry
+    from rcmdraw.robot.rcm import Hole as RcmHole, RcmGeometry
+
+    T_board = np.eye(4)
+    T_board[:3, :3], T_board[:3, 3] = board.R, board.origin
+    marker_uv = np.array([board.to_board(p)[:2] for p in board.corners])
+    app_board = BoardGeometry(width_mm=float(np.ptp(marker_uv[:, 0]) * 1000),
+                              height_mm=float(np.ptp(marker_uv[:, 1]) * 1000),
+                              margin_mm=C.BOARD_MARGIN * 1000, T_base_drawing=T_board)
+    app_hole = RcmHole(centre=hole.centre, normal=hole.normal, diameter=hole.diameter,
+                       thickness=hole.thickness, fillet=hole.fillet)
+    return app_board, RcmGeometry.build(T_board, app_hole, board.pen_down_rotation())
+
+
+def _add_board(spec, board, hole=None, drawing_circle_diameter=C.DRAW_CIRCLE_DEFAULT):
     u0, u1, v0, v1 = board.extent(C.BOARD_MARGIN)
     th = C.BOARD_THICKNESS
     quat = np.zeros(4)
@@ -73,7 +109,7 @@ def _add_board(spec, board, hole=None):
                    size=[(u1 - u0) / 2, (v1 - v0) / 2, th / 2],
                    rgba=[0.97, 0.97, 0.97, 1], friction=[0.3, 0.005, 0.0001])
     try:
-        _add_board_texture(spec, board, quat, (u0, u1, v0, v1), hole)
+        _add_board_texture(spec, board, quat, (u0, u1, v0, v1), hole, drawing_circle_diameter)
     except ImportError:                                   # no OpenCV: plain black marker squares
         for i, p in enumerate(board.corners):
             world.add_geom(name=f"marker{i}", type=mujoco.mjtGeom.mjGEOM_BOX, quat=quat,
@@ -85,7 +121,7 @@ def _add_board(spec, board, hole=None):
                    size=[2, 2, 0.1], rgba=[0.6, 0.6, 0.62, 1])
 
 
-def _add_board_texture(spec, board, quat, extent, hole=None):
+def _add_board_texture(spec, board, quat, extent, hole=None, drawing_circle_diameter=C.DRAW_CIRCLE_DEFAULT):
     """White textured quad on the board's top face with the 4 real ArUco markers (visual only).
     With a hole: the default drawing circle and a cross at the point below the hole centre."""
     import cv2
@@ -101,7 +137,7 @@ def _add_board_texture(spec, board, quat, extent, hole=None):
     if hole is not None:
         u, v = board.to_board(_below(board, hole))[:2]
         ctr = (round((u - u0) * ppm), round((v1 - v) * ppm))
-        cv2.circle(img, ctr, round(C.DRAW_CIRCLE_DEFAULT / 2 * ppm), (150, 190, 230), 2, cv2.LINE_AA)
+        cv2.circle(img, ctr, round(drawing_circle_diameter / 2 * ppm), (150, 190, 230), 2, cv2.LINE_AA)
         cv2.drawMarker(img, ctr, (200, 60, 60), cv2.MARKER_CROSS, round(0.02 * ppm), 2)
     h, w = img.shape[:2]
     spec.add_texture(name="board_tex", type=mujoco.mjtTexture.mjTEXTURE_2D,

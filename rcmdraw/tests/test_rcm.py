@@ -6,6 +6,7 @@ import numpy as np
 
 from rcmdraw.board import BoardGeometry
 from rcmdraw.drawing.strokes import Stroke
+from rcmdraw.layout import maximum_safe_circle_stroke
 from rcmdraw.robot.rcm import (Hole, Limits, RcmGeometry, axis_distance, check, hole_clearance, max_tilt,
                                min_rotation)
 from rcmdraw.robot.rcm_plans import RcmSettings, rcm_strokes_plan
@@ -228,6 +229,37 @@ class PlanTests(unittest.TestCase):
         self.assertGreaterEqual(uvl[:, 2].min(), 0.005 - 1e-12)
         self.assertEqual(plan.approach_s, 0.0)
         self.assertTrue(all(plan.virtual_at(t)[1] == 0.0 for t in np.linspace(0, plan.duration, 50)))
+
+
+class MaximumCircleTests(unittest.TestCase):
+    def setUp(self):
+        self.board, self.geom = setup()
+        self.geom.hole.diameter = 0.021
+        self.geom.hole.fillet = 0.005
+
+    def test_builds_closed_maximum_safe_circle(self):
+        limits = Limits(circle_diameter=0.200, shaft_diameter=0.019, min_clearance=0.0001)
+        stroke, diameter = maximum_safe_circle_stroke(self.board, self.geom, limits)
+
+        self.assertEqual(stroke.source, "maximum-safe-circle")
+        self.assertEqual(len(stroke.points), 721)
+        self.assertTrue(np.allclose(stroke.points[0], stroke.points[-1]))
+        self.assertGreater(diameter, 0.150)
+        self.assertLessEqual(diameter, limits.circle_diameter)
+
+        x, y = np.asarray(stroke.points[:-1]).T
+        u, v = self.board.to_drawing(x, y)
+        clearances = [self.geom.hole.clearance(self.geom.tilt_in_hole(a, b), limits.shaft_diameter)
+                      for a, b in zip(u, v)]
+        self.assertGreaterEqual(min(clearances), limits.min_clearance - 1e-9)
+        plan = rcm_strokes_plan(self.geom, self.board, [stroke], rs=RcmSettings())
+        self.assertEqual(check(self.geom, limits, plan.samples(0.02)), [])
+
+    def test_respects_board_drawable_area(self):
+        self.board.margin_mm = 120.0
+        limits = Limits(circle_diameter=0.200, shaft_diameter=0.019, min_clearance=0.0001)
+        stroke, diameter = maximum_safe_circle_stroke(self.board, self.geom, limits)
+        self.assertLessEqual(diameter, 0.060 + 1e-9)
 
 
 if __name__ == "__main__":

@@ -12,14 +12,16 @@ python3 -m venv .venv && source .venv/bin/activate     # optional
 pip install -r requirements.txt
 python test_model.py        # headless check -> ALL PASSED
 python view.py              # viewer, pen through the hole (keys below)
+python view.py --max-circle # shared robot plan for the largest safe circle; press SPACE to run it
 python view.py --tip-from-flange 0.34   # other pen length: flange face -> tip (m)
 python view.py --no-hole    # without the plate: ENTER puts the pen tip on the board <-> 6 cm above it
 ```
 
-Viewer keys: **ENTER** pen on the board <-> lifted 10 mm along its axis; **SPACE** next tip point:
-below the hole, then 8 points on the default 150 mm drawing circle (tilt 18.8°). Every pose keeps
-the pen axis through the hole centre; the terminal prints the tilt, the axis distance from the centre and
-the clearance to the plate (and any contact with it).
+Viewer keys: normally, **ENTER** toggles the pen between the board and a 10 mm lift, and **SPACE** steps
+through the point below the hole and 8 points on the default 150 mm drawing circle. With `--max-circle`,
+**SPACE** starts or pauses the shared robot RCM plan for a complete maximum-safe circle. The same `Stroke`
+generator and `RcmPlan` are used by the robot application; the viewer executes that plan kinematically with IK.
+The terminal prints the circle diameter and, for manual poses, the tilt, axis distance and plate clearance.
 
 ## Files
 

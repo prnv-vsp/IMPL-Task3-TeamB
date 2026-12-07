@@ -18,6 +18,50 @@ def circle_centre_mm(board: BoardGeometry, geom: RcmGeometry) -> tuple[float, fl
     return float(x), float(y)
 
 
+def maximum_safe_circle_stroke(board: BoardGeometry, geom: RcmGeometry, limits: Limits,
+                               samples: int = 720) -> tuple[Stroke, float]:
+    """Create a closed circle stroke at the largest configured diameter that fits the board and hole clearance."""
+    if limits.shaft_diameter is None:
+        raise ValueError("A shaft diameter is required to calculate the maximum safe circle.")
+    if samples < 8:
+        raise ValueError("Circle clearance needs at least 8 angular samples.")
+
+    cx, cy = circle_centre_mm(board, geom)
+    margin = board.margin_mm
+    board_radius = min(cx - margin, board.width_mm - margin - cx,
+                       cy - margin, board.height_mm - margin - cy)
+    if board_radius <= 0:
+        raise ValueError("The point below the hole is outside the board's drawable area.")
+    max_radius = min(limits.circle_diameter * 500, board_radius)
+    angles = np.linspace(0.0, 2 * np.pi, samples, endpoint=False)
+    required_clearance = limits.min_clearance + geom.hole.uncertainty
+
+    def clearance(radius: float) -> float:
+        x = cx + radius * np.cos(angles)
+        y = cy - radius * np.sin(angles)
+        u, v = board.to_drawing(x, y)
+        return min(geom.hole.clearance(geom.tilt_in_hole(a, b), limits.shaft_diameter)
+                   for a, b in zip(u, v))
+
+    if clearance(0.0) < required_clearance:
+        raise ValueError("The shaft cannot meet minimum hole clearance even at the circle centre.")
+    if clearance(max_radius) >= required_clearance:
+        radius = max_radius
+    else:
+        lo, hi = 0.0, max_radius
+        for _ in range(50):
+            mid = (lo + hi) / 2
+            if clearance(mid) >= required_clearance:
+                lo = mid
+            else:
+                hi = mid
+        radius = lo
+
+    path_angles = np.linspace(0.0, 2 * np.pi, samples + 1)
+    points = [(float(cx + radius * np.cos(a)), float(cy - radius * np.sin(a))) for a in path_angles]
+    return Stroke(points, source="maximum-safe-circle"), 2 * radius / 1000
+
+
 def fit_in_circle(drawing: SvgDrawing, centre_mm, diameter_mm: float, dx_mm: float = 0.0,
                   dy_mm: float = 0.0) -> Placement:
     """Scale the drawing so its bounding box just fits a circle of `diameter_mm` (its diagonal = the diameter),
