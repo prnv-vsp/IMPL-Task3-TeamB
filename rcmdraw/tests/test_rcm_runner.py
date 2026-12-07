@@ -237,6 +237,31 @@ class ControlModeTests(unittest.TestCase):
         self.assertIn("cartesian_impedance", robot.calls)
         self.assertTrue(any("force control: mean" in t for t in logs), logs)
 
+    def test_run_log_saved_when_libfranka_raises(self):
+        import tempfile
+        from rcmdraw.robot import jobs
+        arm_read = _ArmWithC.readOnce
+
+        def failing(self):
+            if self.t > 0.5:
+                raise RuntimeError("Motion finished commanded, but the robot is still moving!")
+            return arm_read(self)
+        _ArmWithC.readOnce = failing
+        old_dir = jobs.RUN_DIR
+        try:
+            with tempfile.TemporaryDirectory() as d:
+                jobs.RUN_DIR = d
+                with self.assertRaises(RuntimeError):
+                    self._run("position", RcmSettings(speed=0.03, depth=0.0))
+                saved = list(Path(d).glob("draw-*.npz"))
+                self.assertEqual(len(saved), 1)
+                a = np.load(saved[0])
+                self.assertIn("RuntimeError: Motion finished", str(a["reason"]))
+                self.assertGreater(len(a["t"]), 10)
+        finally:
+            _ArmWithC.readOnce = arm_read
+            jobs.RUN_DIR = old_dir
+
     def test_unknown_control_is_refused(self):
         board, hole, geom, T0, plan, rs = setup()
         with self.assertRaises(ValueError):
