@@ -1,0 +1,15 @@
+# Setup of the drawing through the hole plate (shared by the team, tracked).
+# The measured hole position comes from the hole calibration: config/hole_calibration.yaml.
+
+draw_circle:
+  default_mm: 150        # an SVG is scaled to this circle when it is loaded
+  max_mm: 200            # hard limit: the pen no longer passes the hole well beyond this
+
+hole:
+  diameter_mm: 21.0
+  height_above_board_mm: 220.0   # nominal; the calibration gives the real centre c
+  plate_thickness_mm: null       # TODO: measure (limits the usable tilt)
+
+pen:
+  shaft_diameter_mm: null        # TODO: measure the extension where it passes the hole
+  length_mm: null                # flange -> tip: from the touch calibration through the hole

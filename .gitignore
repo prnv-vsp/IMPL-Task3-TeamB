@@ -1,0 +1,9 @@
+.venv/
+__pycache__/
+*.pyc
+logs/
+.DS_Store
+
+# machine-specific: written by the UI on the lab PC (a git pull must not overwrite them)
+rcmdraw/config/*.local.yaml
+rcmdraw/config/*.bak.yaml
