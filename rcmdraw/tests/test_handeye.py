@@ -74,6 +74,28 @@ class HandEyeTests(unittest.TestCase):
         self.assertTrue(np.allclose(r.T_flange_camera, X_TRUE, atol=1e-6))
         self.assertTrue(any("15 or more" in w for w in r.warnings))
 
+    def test_save_with_numpy_values(self):
+        """Joint angles straight from the robot state are numpy floats: the record and the setup must still save."""
+        import tempfile
+        from pathlib import Path
+
+        import yaml
+
+        from rcmdraw.handeye import save
+        views = synthetic_views(6, noise_px=0.0)
+        for v in views:
+            v.q = list(np.array([0.0, -0.78, 0.0, -1.7336937189102173, 0.0, 1.57, 0.78]))   # np.float64 items
+            v.reproj_px = np.float64(v.reproj_px)
+        r = solve(views)
+        setup = {}
+        with tempfile.TemporaryDirectory() as d:
+            rec = Path(d) / "hand_eye.local.yaml"
+            save(r, views, setup, rec, Charuco())
+            back = yaml.safe_load(rec.read_text())
+            yaml.safe_dump(setup)                                   # what the UI saves into the setup next
+        self.assertAlmostEqual(back["views"][0]["q"][3], -1.7336937189102173)
+        self.assertEqual(len(back["views"]), 6)
+
     def test_too_few_views(self):
         with self.assertRaises(ValueError):
             solve(synthetic_views(3))
