@@ -14,6 +14,7 @@ detection, tool station and gripper.
 | `rcmdraw/robot/pose_runner.py`, `pose.py`, `home.py`, `joint_move.py`, `system.py`, `touch.py` | Cartesian pose control with force limiter, home pose, joint moves, real-time setup, touch calibration | EraseBot |
 | `rcmdraw/robot/rcm.py` | RCM geometry: (u, v, lift) -> tool-tip pose through the hole centre; hole clearance; workspace check (drawing circle, hole, flange above the plate) | new |
 | `rcmdraw/robot/rcm_plans.py` | Strokes -> motion plan through the hole: approach, insert upright, strokes, pull out | new |
+| `rcmdraw/robot/tcp_pivot.py` | Pen length (flange -> tip) by pivoting the tip about a fixed point, as on a UR ("4-point TCP"): hand-guide, record 4+ tilted poses, least squares. Read only: `.venv/bin/python -m rcmdraw.robot.tcp_pivot 172.16.0.2` (`--selftest`, `--save-setup`) | new |
 | `rcmdraw/robot/playback.py` | "Simulate" in the UI: plays the plan back (no robot, no physics) | new |
 | `rcmdraw/robot/process.py`, `jobs.py` | Robot jobs in their own real-time process (as in EraseBot); job "home": joint move to the home pose | EraseBot, reworked |
 | `rcmdraw/handeye.py` | Hand-eye calibration (flange -> camera) with a ChArUco board as target (Calitar print: 10 x 7 squares, 30 / 22 mm, DICT_5X5), OpenCV calibrateHandEye | new |
