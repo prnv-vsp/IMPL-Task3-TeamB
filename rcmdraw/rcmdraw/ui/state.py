@@ -57,7 +57,7 @@ def reload_calibrations() -> None:
         ss.board_error = f"{type(exc).__name__}: {exc}"
         _log.error("board calibration could not be read", exc_info=exc)
     try:
-        ss.hole = config.load_hole(ss.setup)
+        ss.hole = config.load_hole(ss.setup, board=ss.board)
         _log.info("hole calibration: %s", f"centre {ss.hole.centre.round(4).tolist()} m ({ss.hole.source})"
                   if ss.hole else "none (demo hole)")
     except Exception as exc:
@@ -66,6 +66,7 @@ def reload_calibrations() -> None:
     try:
         cal_store.apply_manual_board_hole()              # a board / hole loaded by hand for this session
     except Exception as exc:
+        ss.hole_error = f"loaded by hand, not usable: {exc}"
         _log.error("calibration loaded by hand could not be applied", exc_info=exc)
 
 

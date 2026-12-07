@@ -115,7 +115,7 @@ def parse(kind: str, txt: str) -> dict:
         BoardGeometry.from_calibration(txt)
         return {}
     if kind == "hole":
-        config.hole_from_text(txt, _ss().setup)
+        config.hole_from_text(txt, _ss().setup, _ss().get("board"))
         return {}
     d = yaml.safe_load(txt)
     if not isinstance(d, dict):
@@ -185,4 +185,5 @@ def apply_manual_board_hole() -> None:
         ss.board = BoardGeometry.from_calibration(ss.cal_manual["board"]["text"])
         ss.board.source = f"loaded by hand: {ss.cal_manual['board']['name']}"
     if ss.cal_manual.get("hole"):
-        ss.hole = config.hole_from_text(ss.cal_manual["hole"]["text"], ss.setup)
+        ss.hole = config.hole_from_text(ss.cal_manual["hole"]["text"], ss.setup, ss.board)
+        ss.hole_error = None

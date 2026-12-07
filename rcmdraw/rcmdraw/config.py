@@ -113,12 +113,12 @@ def T_flange_camera(setup: dict):
 
 
 # ---------------------------------------------------------------- calibrations
-def load_hole(setup: dict, path: Path | None = None) -> Hole | None:
+def load_hole(setup: dict, path: Path | None = None, board: BoardGeometry | None = None) -> Hole | None:
     """The hole calibration, or None if there is none yet."""
     path = path or hole_file()
     if path is None or not Path(path).exists():
         return None
-    return Hole.from_yaml(path, setup)
+    return Hole.from_yaml(path, setup, board)
 
 
 def hole_file() -> Path | None:
@@ -151,8 +151,8 @@ def setup_origin(section: str, key: str) -> Path | None:
     return None
 
 
-def hole_from_text(text: str, setup: dict) -> Hole:
-    return Hole.from_yaml(yaml.safe_load(text), setup)
+def hole_from_text(text: str, setup: dict, board: BoardGeometry | None = None) -> Hole:
+    return Hole.from_yaml(yaml.safe_load(text), setup, board)
 
 
 def load_board() -> BoardGeometry | None:

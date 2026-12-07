@@ -66,6 +66,21 @@ class CalStoreTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.cs.use_for_session("handeye", "bad.yaml", "T_flange_camera: [[2, 0, 0, 0], [0, 1, 0, 0], [0, 0, 1, 0], [0, 0, 0, 1]]")
 
+    def test_hole_relative_to_the_board(self):
+        from rcmdraw.board import BoardGeometry
+        text = (Path(__file__).resolve().parents[2] / "hole_calibration" / "examples" / "test_no_stand.yaml").read_text()
+        with self.assertRaises(ValueError):                        # needs a board calibration
+            self.cs.use_for_session("hole", "test_no_stand.yaml", text)
+        T = np.eye(4)
+        T[:3, 3] = [0.3, -0.15, 0.01]
+        self.ss.board = BoardGeometry(width_mm=450, height_mm=300, T_base_drawing=T)
+        self.cs.use_for_session("hole", "test_no_stand.yaml", text)
+        self.ss.board = BoardGeometry(width_mm=450, height_mm=300, T_base_drawing=T)
+        self.cs.apply_manual_board_hole()
+        self.assertTrue(np.allclose(self.ss.hole.centre, [0.3 + 0.225, -0.15 + 0.15, 0.01 + 0.22]))
+        self.assertTrue(np.allclose(self.ss.hole.normal, [0, 0, 1]))
+        self.assertFalse(config.HOLE.exists())                     # session only
+
 
 if __name__ == "__main__":
     unittest.main()

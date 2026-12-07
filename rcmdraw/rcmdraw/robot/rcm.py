@@ -121,21 +121,37 @@ class Hole:
         return max_tilt(self.diameter, self.thickness, shaft_diameter, clearance, self.fillet)
 
     @classmethod
-    def from_yaml(cls, path_or_dict, setup: dict | None = None) -> "Hole":
+    def from_yaml(cls, path_or_dict, setup: dict | None = None, board=None) -> "Hole":
         """Read the hole calibration (see hole_calibration/README.md); `setup` is config/rcm_setup.yaml
-        (diameter, plate thickness, fillet) for what the calibration file does not give."""
+        (diameter, plate thickness, fillet) for what the calibration file does not give. Instead of centre_base_m
+        the file may give the centre relative to the board (centre_on_board_mm: middle or [x, y] in board mm,
+        height_above_board_mm): `board` (the calibrated BoardGeometry) turns it into the base frame."""
         import yaml
         d = path_or_dict
         source = "hole calibration"
         if not isinstance(d, dict):
             source = str(d)
             d = yaml.safe_load(Path(d).read_text())
-        if not isinstance(d, dict) or "centre_base_m" not in d:
-            raise ValueError("Not a hole calibration: no centre_base_m.")
+        if not isinstance(d, dict) or ("centre_base_m" not in d and "centre_on_board_mm" not in d):
+            raise ValueError("Not a hole calibration: no centre_base_m (or centre_on_board_mm).")
         hole_setup = (setup or {}).get("hole", {}) or {}
         mm = lambda v: None if v is None else float(v) / 1000.0
         n = d.get("plate_normal_base")
-        return cls(centre=np.asarray(d["centre_base_m"], float),
+        if "centre_base_m" in d:
+            centre = np.asarray(d["centre_base_m"], float)
+        else:                                             # relative to the board: needs its calibration
+            if board is None or board.T_base_drawing is None:
+                raise ValueError("This hole file gives the centre relative to the board (centre_on_board_mm): "
+                                 "calibrate the board first (Board tab).")
+            xy = d["centre_on_board_mm"]
+            x, y = (board.width_mm / 2, board.height_mm / 2) if xy == "middle" else (float(xy[0]), float(xy[1]))
+            h = d.get("height_above_board_mm")
+            if h is None or float(h) <= 0:
+                raise ValueError("centre_on_board_mm needs height_above_board_mm > 0.")
+            centre = board.to_base(x, y, float(h) / 1000.0)
+            if n is None:
+                n = np.asarray(board.T_base_drawing, float)[:3, 2]          # plate parallel to the board
+        return cls(centre=centre,
                    normal=_unit(n) if n is not None else None,
                    diameter=mm(d.get("diameter_mm", hole_setup.get("diameter_mm", 21.0))),
                    thickness=mm(d.get("plate_thickness_mm", hole_setup.get("plate_thickness_mm"))) or 0.0,
