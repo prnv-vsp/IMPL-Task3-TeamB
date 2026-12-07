@@ -1,0 +1,177 @@
+"""The UI with Streamlit's AppTest: demo setup, calibrated setup, placing a drawing, simulating, the calibration
+and robot modes, saving the dimensions. All files go to a temporary folder; the repository's config is not
+touched."""
+import tempfile
+import time
+import unittest
+from pathlib import Path
+from unittest import mock
+
+import numpy as np
+import yaml
+from streamlit.testing.v1 import AppTest
+
+from rcmdraw import calibration, config
+from rcmdraw.drawing import load_svg
+from rcmdraw.layout import fit_in_circle
+
+APP = str(Path(__file__).resolve().parents[1] / "app" / "streamlit_app.py")
+BOARD = {"T_base_drawing": [[1, 0, 0, 0.30], [0, 1, 0, -0.15], [0, 0, 1, 0.01], [0, 0, 0, 1]],
+         "marker_centres_base": {0: [0.30, -0.15, 0.01], 1: [0.75, -0.15, 0.01], 2: [0.75, 0.15, 0.01],
+                                 3: [0.30, 0.15, 0.01]}}
+HOLE = {"centre_base_m": [0.50, 0.0, 0.235], "uncertainty_mm": 1.0, "source": "test"}
+
+
+class AppTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        patches = [mock.patch.object(config, "SETUP_LOCAL", self.tmp / "rcm_setup.local.yaml"),
+                   mock.patch.object(config, "HOLE", self.tmp / "hole_calibration.yaml"),
+                   mock.patch.object(calibration, "CONFIG", self.tmp / "board_calibration.local.yaml"),
+                   mock.patch.object(calibration, "SHARED_CONFIG", self.tmp / "board_calibration.yaml")]
+        for p in patches:
+            p.start()
+            self.addCleanup(p.stop)
+
+    def calibrate(self):
+        calibration.CONFIG.write_text(yaml.safe_dump(BOARD))
+        config.HOLE.write_text(yaml.safe_dump(HOLE))
+
+    def run_app(self, mode="Drawing"):
+        at = AppTest.from_file(APP, default_timeout=60)
+        at.session_state["mode"] = mode
+        at.run()
+        self.assertEqual([e.value for e in at.exception], [])
+        return at
+
+    def metrics(self, at):
+        return {m.label: m.value for m in at.metric}
+
+    def button(self, at, label):
+        return at.button[[b.label for b in at.button].index(label)]
+
+    def test_demo_setup_plans_impl(self):
+        at = self.run_app()
+        self.assertTrue(any("Demo setup" in i.value for i in at.info))
+        m = self.metrics(at)
+        self.assertEqual(m["Strokes"], "6")
+        self.assertEqual(m["Max tilt"], "18.8°")
+        self.assertTrue(any("inside the limits" in s.value for s in at.success))
+
+    def test_size_shift_and_reset(self):
+        at = self.run_app()
+        at.slider(key="diameter_mm").set_value(200.0).run()
+        self.assertEqual(self.metrics(at)["Max tilt"], "24.4°")
+        self.assertTrue(any("gets tight" in w.value for w in at.warning))
+        at.slider(key="dx_mm").set_value(60.0).run()
+        self.assertTrue(any("outside the drawing circle" in e.value for e in at.error))
+        self.button(at, "Centre, default size").click().run()
+        self.assertEqual((at.session_state["diameter_mm"], at.session_state["dx_mm"]), (150.0, 0.0))
+        self.assertEqual([e.value for e in at.error], [])
+
+    def test_every_sample_svg_plans(self):
+        at = self.run_app()
+        for f in config.svg_files():
+            at.selectbox(key="svg_choice").set_value(f.name).run()
+            self.assertEqual([e.value for e in at.exception], [], f.name)
+            self.assertEqual([e.value for e in at.error], [], f.name)
+            self.assertIn("Strokes", self.metrics(at), f.name)
+
+    def test_simulate_and_stop(self):
+        at = self.run_app()
+        self.button(at, "Simulate").click().run()
+        runner = at.session_state["runner"]
+        time.sleep(1.0)
+        s = runner.status()
+        self.assertEqual(s.state, "running")
+        self.assertGreater(s.progress, 0.0)
+        runner.stop()
+        for _ in range(20):
+            if not runner.status().running:
+                break
+            time.sleep(0.05)
+        self.assertEqual(runner.status().state, "stopped")
+        self.assertTrue(self.button(at, "Draw on the robot").disabled)
+
+    def test_calibrated_setup(self):
+        self.calibrate()
+        at = self.run_app()
+        self.assertFalse(any("Demo setup" in i.value for i in at.info))
+        self.assertEqual(self.metrics(at)["Max tilt"], "18.4°")       # 225 mm instead of 220 mm
+        at = self.run_app("Calibration")
+        self.assertTrue(any("225.0 mm above the board" in c.value for c in at.caption))
+        self.assertTrue(any("450.0 × 300.0 mm" in s.value for s in at.success))
+
+    def test_save_dimensions_goes_to_local_file(self):
+        at = self.run_app("Robot")
+        ni = {n.label: n for n in at.number_input}
+        ni["Shaft diameter at the hole (mm)"].set_value(12.0)
+        ni["Plate thickness (mm)"].set_value(5.0)
+        self.button(at, "Save").click().run()
+        self.assertEqual([e.value for e in at.exception], [])
+        self.assertTrue(any("Dimensions saved" in s.value for s in at.success))
+        self.assertEqual(yaml.safe_load(config.SETUP_LOCAL.read_text())["pen"]["shaft_diameter_mm"], 12.0)
+        self.assertTrue(any("allows" in c.value for c in at.caption))
+        at.session_state["mode"] = "Drawing"
+        at.run()
+        self.assertIn("Strokes", self.metrics(at))
+        team = config.load_setup(local=self.tmp / "none.yaml")
+        self.assertEqual(team["pen"]["shaft_diameter_mm"], 19.0)                     # the team file is kept
+
+
+    def test_calibration_mode_without_robot_or_camera(self):
+        at = self.run_app("Calibration")
+        self.assertTrue(any("No camera" in i.value for i in at.info))
+        self.assertTrue(self.button(at, "Add view").disabled)          # needs the robot pose
+        self.assertTrue(self.button(at, "Calibrate with the camera").disabled)
+        self.assertTrue(any("Not calibrated yet" in w.value for w in at.warning))
+
+    def test_robot_mode_home(self):
+        at = self.run_app("Robot")
+        self.assertFalse(self.button(at, "Go to home").disabled)
+        self.assertTrue(self.button(at, "Use the current pose").disabled)
+        self.assertIn("Connect", [b.label for b in at.button])
+
+    def test_values_survive_a_mode_switch(self):
+        at = self.run_app()
+        at.slider(key="diameter_mm").set_value(180.0).run()
+        at.selectbox(key="svg_choice").set_value("robot-face.svg").run()
+        for mode in ("Calibration", "Robot", "Drawing"):
+            at.session_state["mode"] = mode
+            at.run()
+            self.assertEqual([e.value for e in at.exception], [], mode)
+        self.assertEqual(at.session_state["diameter_mm"], 180.0)
+        self.assertEqual(at.session_state["svg_choice"], "robot-face.svg")
+        self.assertEqual(self.metrics(at)["Strokes"], "6")
+
+    def test_log_panel_and_error_chip(self):
+        import logging
+        at = self.run_app()
+        self.assertTrue(any(e.label.startswith("Log ·") for e in at.expander))
+        self.assertNotIn("in the log", " ".join(m.value for m in at.markdown))
+        logging.getLogger("rcmdraw.test").error("something broke", exc_info=ValueError("detail"))
+        at.run()
+        self.assertIn("1 error in the log", " ".join(m.value for m in at.markdown))
+        panel = [e for e in at.expander if e.label.startswith("Log ·")][0]
+        self.assertIn("1 new error", panel.label)
+        self.assertTrue(any("something broke" in c.value for c in at.code))
+
+    def test_mode_chips(self):
+        at = self.run_app()
+        chips = " ".join(m.value for m in at.markdown)
+        self.assertIn("Robot offline", chips)
+        self.assertIn("Hand-eye missing", chips)
+        self.assertIn("Board demo", chips)
+
+
+class LayoutTests(unittest.TestCase):
+    def test_fit_in_circle(self):
+        d = load_svg((config.SVG_DIR / "impl.svg").read_bytes())
+        p = fit_in_circle(d, (200.0, 150.0), 150.0, 10.0, -5.0)
+        self.assertAlmostEqual(np.hypot(p.width, p.height), 150.0, places=6)
+        self.assertAlmostEqual(p.x + p.width / 2, 210.0, places=6)
+        self.assertAlmostEqual(p.y + p.height / 2, 145.0, places=6)
+
+
+if __name__ == "__main__":
+    unittest.main()

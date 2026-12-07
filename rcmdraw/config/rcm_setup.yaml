@@ -5,11 +5,26 @@ draw_circle:
   default_mm: 150        # an SVG is scaled to this circle when it is loaded
   max_mm: 200            # hard limit: the pen no longer passes the hole well beyond this
 
+# Dimensions from the CAD (cad/RCM_assembly.STEP, cad/RCM_tool.STEP):
+#   plate 5 mm thick; the hole is a funnel: 21 mm at the bottom face (220 mm above the board), its top edge
+#   rounded with R5 (31 mm at the top face). c = centre of the narrowest section (bottom face).
+#   tool: Ø63 flange disc, then a Ø19 tube up to 257.5 mm from the flange face, a Ø15.1 bore 55 mm deep for the pen.
+#   The Ø19 tube passes the Ø21 hole: only 1 mm per side upright, ~0.2 mm at the edge of a 150 mm circle.
+
 hole:
-  diameter_mm: 21.0
-  height_above_board_mm: 220.0   # nominal; the calibration gives the real centre c
-  plate_thickness_mm: null       # TODO: measure (limits the usable tilt)
+  diameter_mm: 21.0              # narrowest diameter
+  height_above_board_mm: 220.0   # narrowest section above the board; the calibration gives the real centre c
+  plate_thickness_mm: 5.0
+  fillet_mm: 5.0                 # rounded top edge (0: straight hole, c mid-plate)
+  min_clearance_mm: 0.1          # room to keep between tube and hole edge (beyond the hole uncertainty)
 
 pen:
-  shaft_diameter_mm: null        # TODO: measure the extension where it passes the hole
-  length_mm: null                # flange -> tip: from the touch calibration through the hole
+  shaft_diameter_mm: 19.0        # the extension tube where it passes the hole
+  length_mm: null                # flange face -> tip = 257.5 mm + the pen sticking out of the tube:
+                                 # from the touch calibration through the hole
+  flange_above_plate_mm: 30.0    # keep the flange (and camera) this far above the plate
+
+camera:
+  # flange -> camera optical frame (4x4, m). null: the old Franka Hand mount from the erasing assignment
+  # (placeholder, wrong for the camera on the flange) until it is calibrated.
+  T_flange_camera: null

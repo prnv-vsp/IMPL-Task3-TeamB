@@ -55,38 +55,75 @@ def axis_distance(T, c) -> float:
     return float(np.linalg.norm(d - (d @ z) * z))
 
 
-def hole_clearance(tilt, diameter, thickness, shaft_diameter) -> float:
+def hole_clearance(tilt, diameter, thickness, shaft_diameter, fillet=0.0) -> float:
     """Room left between the shaft and the hole edge (m, per side) for a shaft tilted by `tilt` against the hole
-    axis, its axis through the hole centre (mid-plate). The tightest spot is a plate face in the tilt plane:
-    seen from the shaft the hole is  diameter * cos(tilt) - thickness * sin(tilt)  wide there."""
+    axis, its axis through the hole centre c.
+
+    fillet = 0: a straight hole, c mid-plate. The tightest spot is a plate face in the tilt plane: seen from the
+    shaft the hole is  diameter * cos(tilt) - thickness * sin(tilt)  wide there.
+    fillet > 0: a funnel (our printed plate): narrowest (`diameter`) at the bottom face, the edge rounded with
+    radius `fillet` up to the top face; c at the narrowest section. Checked on horizontal sections through the plate.
+    """
     t = abs(tilt)
-    return diameter / 2 * np.cos(t) - thickness / 2 * np.sin(t) - shaft_diameter / 2
+    if fillet <= 0:
+        return diameter / 2 * np.cos(t) - thickness / 2 * np.sin(t) - shaft_diameter / 2
+    h = np.linspace(0.0, thickness, 201)                       # height above the narrowest section
+    k = np.minimum(h, fillet)
+    radius = diameter / 2 + fillet - np.sqrt(fillet ** 2 - k ** 2)
+    side = h * np.tan(t) + shaft_diameter / 2 / np.cos(t)      # shaft's outer side in the section, from the axis
+    return float((radius - side).min() * np.cos(t))
 
 
-def max_tilt(diameter, thickness, shaft_diameter, clearance=0.0) -> float:
+def max_tilt(diameter, thickness, shaft_diameter, clearance=0.0, fillet=0.0) -> float:
     """The largest tilt that leaves `clearance` per side (inverse of hole_clearance). 0 if not even upright."""
     R, h, r = diameter / 2, thickness / 2, shaft_diameter / 2 + clearance
     if r > R:
         return 0.0
-    phi = np.arctan2(h, R)
-    return float(max(np.arccos(min(r / np.hypot(R, h), 1.0)) - phi, 0.0))
+    if fillet <= 0:
+        phi = np.arctan2(h, R)
+        return float(max(np.arccos(min(r / np.hypot(R, h), 1.0)) - phi, 0.0))
+    lo, hi = 0.0, np.pi / 2 - 1e-6                             # clearance falls with the tilt: bisect
+    for _ in range(60):
+        mid = (lo + hi) / 2
+        if hole_clearance(mid, diameter, thickness, shaft_diameter, fillet) >= clearance:
+            lo = mid
+        else:
+            hi = mid
+    return float(lo)
 
 
 # ---------------------------------------------------------------- hole
 @dataclass
 class Hole:
     """The hole in the plate, in the robot base frame."""
-    centre: np.ndarray                     # c: middle of the hole, mid-plate (m)
+    centre: np.ndarray                     # c (m): mid-plate; with a fillet the centre of the narrowest section
     normal: np.ndarray | None = None       # plate normal, pointing up; None: same as the board normal
-    diameter: float = 0.021
+    diameter: float = 0.021                # narrowest diameter
     thickness: float = 0.0                 # plate thickness (m); 0 if not measured yet
+    fillet: float = 0.0                    # radius of the rounded top edge (m); 0: straight hole
     uncertainty: float = 0.0               # how far the true centre may be from `centre` (m)
     source: str = ""
+
+    @property
+    def top(self) -> float:
+        """Plate top face above c (m)."""
+        return self.thickness if self.fillet > 0 else self.thickness / 2
+
+    @property
+    def bottom(self) -> float:
+        """Plate bottom face above c (m, <= 0)."""
+        return 0.0 if self.fillet > 0 else -self.thickness / 2
+
+    def clearance(self, tilt, shaft_diameter) -> float:
+        return hole_clearance(tilt, self.diameter, self.thickness, shaft_diameter, self.fillet)
+
+    def max_tilt(self, shaft_diameter, clearance=0.0) -> float:
+        return max_tilt(self.diameter, self.thickness, shaft_diameter, clearance, self.fillet)
 
     @classmethod
     def from_yaml(cls, path_or_dict, setup: dict | None = None) -> "Hole":
         """Read the hole calibration (see hole_calibration/README.md); `setup` is config/rcm_setup.yaml
-        (diameter, plate thickness) for what the calibration file does not give."""
+        (diameter, plate thickness, fillet) for what the calibration file does not give."""
         import yaml
         d = path_or_dict
         source = "hole calibration"
@@ -102,6 +139,7 @@ class Hole:
                    normal=_unit(n) if n is not None else None,
                    diameter=mm(d.get("diameter_mm", hole_setup.get("diameter_mm", 21.0))),
                    thickness=mm(d.get("plate_thickness_mm", hole_setup.get("plate_thickness_mm"))) or 0.0,
+                   fillet=mm(d.get("fillet_mm", hole_setup.get("fillet_mm"))) or 0.0,
                    uncertainty=mm(d.get("uncertainty_mm", 0.0)) or 0.0,
                    source=str(d.get("source", source)))
 
@@ -199,7 +237,7 @@ class RcmGeometry:
 
     def lift_out(self, above_plate: float) -> float:
         """Lift at the centre that puts the tip `above_plate` over the plate's top face (pen out of the hole)."""
-        return self.height + self.hole.thickness / 2 + above_plate
+        return self.height + self.hole.top + above_plate
 
 
 # ---------------------------------------------------------------- workspace
@@ -207,7 +245,7 @@ class RcmGeometry:
 class Limits:
     circle_diameter: float = 0.200         # drawing circle on the board around the point below the hole (m)
     shaft_diameter: float | None = None    # extension where it passes the hole (m); None: not checked
-    min_clearance: float = 0.002           # room to keep between shaft and hole edge, beyond the hole uncertainty
+    min_clearance: float = 0.0001          # room to keep between shaft and hole edge, beyond the hole uncertainty
     pen_length: float | None = None        # flange -> tip (m); None: flange height not checked
     flange_above_plate: float = 0.030      # flange this far above the plate's top face
 
@@ -223,16 +261,16 @@ def check(geom: RcmGeometry, limits: Limits, uvl, max_report: int = 5) -> list[s
             worst[kind] = (score, text)
 
     r_max = limits.circle_diameter / 2
-    t_hole = (max_tilt(geom.hole.diameter, geom.hole.thickness, limits.shaft_diameter,
-                       limits.min_clearance + geom.hole.uncertainty) if limits.shaft_diameter else None)
-    plate_top = geom.hole.thickness / 2
+    t_hole = (geom.hole.max_tilt(limits.shaft_diameter, limits.min_clearance + geom.hole.uncertainty)
+              if limits.shaft_diameter else None)
+    plate_top = geom.hole.top
     for u, v, lift in uvl:
         r = geom.radius(u, v)
         if r > r_max + 1e-6:
             bad("circle", r, f"outside the drawing circle: {r * 2000:.0f} mm diameter > {r_max * 2000:.0f} mm")
         a = geom.direction(u, v)
         p = geom.board_point(u, v) - lift * a
-        in_hole_or_above = (p - geom.c) @ geom.n_plate > -plate_top - 0.002
+        in_hole_or_above = (p - geom.c) @ geom.n_plate > geom.hole.bottom - 0.002
         if in_hole_or_above and r > 0.0005:
             bad("upright", r, f"the pen tip is at the plate but the pen is tilted ({r * 1000:.1f} mm off centre): "
                               "insert and pull out only upright below the hole")

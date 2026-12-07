@@ -112,9 +112,26 @@ class HoleTests(unittest.TestCase):
             self.assertAlmostEqual(hole_clearance(th, 0.021, t, s), cl, places=9)
         self.assertEqual(max_tilt(0.021, 0.005, 0.022), 0.0)
 
+    def test_funnel_from_the_cad(self):
+        """Our plate: Ø21 at the bottom face, R5 top edge, 5 mm thick; the Ø19 tube passes it."""
+        hole = Hole(centre=np.zeros(3), diameter=0.021, thickness=0.005, fillet=0.005)
+        self.assertAlmostEqual(hole.clearance(0.0, 0.019), 0.001, places=9)          # 1 mm per side upright
+        self.assertAlmostEqual(hole.top, 0.005)
+        self.assertAlmostEqual(hole.bottom, 0.0)
+        # the 150 mm circle at 220 mm (18.8°) still passes, with ~0.2 mm
+        self.assertGreater(hole.clearance(np.arctan(0.075 / 0.220), 0.019), 0.0001)
+        th = hole.max_tilt(0.019, 0.0001)
+        self.assertAlmostEqual(hole.clearance(th, 0.019), 0.0001, places=7)
+        self.assertTrue(np.radians(19) < th < np.radians(21))
+        # the rounded edge is tighter than the bare 21 mm circle: the tube leans into the funnel above it
+        self.assertLess(hole.clearance(np.radians(18), 0.019), hole_clearance(np.radians(18), 0.021, 0.0, 0.019))
+        # fillet 0 is the straight hole
+        self.assertAlmostEqual(max_tilt(0.021, 0.005, 0.012, 0.001, fillet=0.0), max_tilt(0.021, 0.005, 0.012, 0.001))
+
     def test_from_yaml(self):
         hole = Hole.from_yaml({"centre_base_m": [0.5, 0, 0.3], "uncertainty_mm": 1.5},
-                              {"hole": {"diameter_mm": 21.0, "plate_thickness_mm": 5.0}})
+                              {"hole": {"diameter_mm": 21.0, "plate_thickness_mm": 5.0, "fillet_mm": 5.0}})
+        self.assertAlmostEqual(hole.fillet, 0.005)
         self.assertAlmostEqual(hole.diameter, 0.021)
         self.assertAlmostEqual(hole.thickness, 0.005)
         self.assertAlmostEqual(hole.uncertainty, 0.0015)

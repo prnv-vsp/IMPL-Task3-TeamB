@@ -1,0 +1,94 @@
+"""Session state shared by the pages: setup, calibrations (or the demo setup), drawing, plan, runners, messages."""
+from __future__ import annotations
+
+import logging
+
+import streamlit as st
+
+from .. import config
+from ..robot.playback import PlaybackRunner
+from ..robot.process import ProcessRunner
+from ..robot.rcm_plans import RcmSettings
+
+ROBOT = ProcessRunner()                  # one robot: one runner for the whole app (all browser tabs)
+
+# Widget values that must survive a mode switch: Streamlit drops the state of a keyed widget in a run that does not
+# draw it, so these are assigned to themselves at the start of every run (keep_widget_values).
+PERSIST = ("svg_choice", "diameter_mm", "dx_mm", "dy_mm", "force_n", "speed_mm_s", "lift_mm", "sim_speed",
+           "live_cam", "cam_fps", "he_w", "he_h", "marker_mm", "robot_ip", "log_level", "log_filter", "log_follow")
+
+
+def init() -> None:
+    ss = st.session_state
+    if "setup" not in ss:
+        ss.setup = config.load_setup()
+    if "board" not in ss:
+        reload_calibrations()
+    ss.setdefault("robot_ip", "172.16.0.2")
+    ss.setdefault("marker_mm", 50.0)
+    ss.setdefault("runner", PlaybackRunner())
+    ss.setdefault("drawing", None)           # SvgDrawing
+    ss.setdefault("drawing_name", "")
+    ss.setdefault("planned", None)           # (key, strokes, plan, summary, uvl)
+    ss.setdefault("he_views", [])            # hand-eye views
+    ss.setdefault("he_result", None)
+
+
+def keep_widget_values() -> None:
+    ss = st.session_state
+    for k in PERSIST:
+        if k in ss:
+            ss[k] = ss[k]
+
+
+def reload_calibrations() -> None:
+    ss = st.session_state
+    ss.board, ss.board_error, ss.hole, ss.hole_error = None, None, None, None
+    try:
+        ss.board = config.load_board()
+        _log.info("board calibration: %s", ss.board.source if ss.board else "none (demo board)")
+    except Exception as exc:                  # a broken file must not stop the app
+        ss.board_error = f"{type(exc).__name__}: {exc}"
+        _log.error("board calibration could not be read", exc_info=exc)
+    try:
+        ss.hole = config.load_hole(ss.setup)
+        _log.info("hole calibration: %s", f"centre {ss.hole.centre.round(4).tolist()} m ({ss.hole.source})"
+                  if ss.hole else "none (demo hole)")
+    except Exception as exc:
+        ss.hole_error = f"{type(exc).__name__}: {exc}"
+        _log.error("hole calibration could not be read", exc_info=exc)
+
+
+def active():
+    """(board, hole, demo): the calibrations, or the demo setup if the board or the hole is not calibrated."""
+    ss = st.session_state
+    if ss.board is not None and ss.hole is not None:
+        return ss.board, ss.hole, False
+    board = ss.board or config.demo_board()
+    return board, config.demo_hole(board, ss.setup), True
+
+
+def geometry():
+    board, hole, demo = active()
+    return board, config.geometry(board, hole), demo
+
+
+_log = logging.getLogger("rcmdraw.ui")
+
+
+def flash(kind: str, text: str, exc: BaseException | None = None) -> None:
+    """A message shown at the top of the next run (survives st.rerun), also in the log (with the traceback of
+    `exc`, if given)."""
+    st.session_state.flash = (kind, text)
+    level = {"error": logging.ERROR, "warning": logging.WARNING}.get(kind, logging.INFO)
+    _log.log(level, text, exc_info=exc)
+
+
+def show_flash() -> None:
+    f = st.session_state.pop("flash", None)
+    if f:
+        getattr(st, f[0])(f[1])
+
+
+def log(text: str) -> None:
+    _log.info(text)

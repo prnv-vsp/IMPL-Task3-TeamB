@@ -146,6 +146,8 @@ class PoseMonitor:
                     self.pose, self.raw = pose, raw
                 time.sleep(1.0 / hz)
         except Exception as exc:
+            import logging
+            logging.getLogger("rcmdraw.robot.pose").error("pose monitor (%s) stopped", ip, exc_info=exc)
             with self._lock:
                 self.error = f"{type(exc).__name__}: {exc}"
 

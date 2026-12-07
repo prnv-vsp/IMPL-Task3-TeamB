@@ -124,11 +124,19 @@ def _as_T(a) -> np.ndarray:
     return T if np.allclose(T[3], [0, 0, 0, 1], atol=1e-6) else a.reshape(4, 4)
 
 
-def camera_pose(state, side: int = 1) -> np.ndarray:
-    """Base -> camera optical frame from a pylibfranka RobotState (independent of the EE set in Desk)."""
+def T_flange_camera_hand_mount(side: int = 1) -> np.ndarray:
+    """Flange -> camera for the erasing assignment's mount on the Franka Hand. NOT the RCM setup (the camera now
+    sits on the flange): only a placeholder until the flange-camera transform is calibrated."""
+    return T_flange_hand() @ T_hand_camera(side)
+
+
+def camera_pose(state, T_flange_camera=None) -> np.ndarray:
+    """Base -> camera optical frame from a pylibfranka RobotState (independent of the EE set in Desk).
+    T_flange_camera: flange -> camera optical frame; None: the old hand mount (placeholder)."""
     O_T_EE = _as_T(state.O_T_EE)
     F_T_EE = _as_T(state.F_T_EE)                              # flange -> EE as configured (Desk + set_EE)
-    return O_T_EE @ np.linalg.inv(F_T_EE) @ T_flange_hand() @ T_hand_camera(side)
+    T_fc = T_flange_camera_hand_mount() if T_flange_camera is None else np.asarray(T_flange_camera, float)
+    return O_T_EE @ np.linalg.inv(F_T_EE) @ T_fc
 
 
 # ----------------------------------------------------------------------------- markers
@@ -343,7 +351,8 @@ def keep_touched_planes(old: dict, new: dict) -> list[str]:
 
 
 # ----------------------------------------------------------------------------- on the robot
-def run_on_robot(robot_state_reader, frame_reader, marker_size_mm: float, n_frames: int = 20) -> Calibration:
+def run_on_robot(robot_state_reader, frame_reader, marker_size_mm: float, n_frames: int = 20,
+                 T_flange_camera=None) -> Calibration:
     """Read the pose, take n_frames, read the pose again (must not have moved), calibrate.
 
     robot_state_reader() -> pylibfranka RobotState; frame_reader() -> CameraFrame (D435).
@@ -357,4 +366,4 @@ def run_on_robot(robot_state_reader, frame_reader, marker_size_mm: float, n_fram
     q0, q1 = np.asarray(s0.q, float), np.asarray(s1.q, float)
     if np.abs(q1 - q0).max() > STILL_RAD:
         raise ValueError("The arm moved while the images were taken: hold it still and try again.")
-    return calibrate(frames, camera_pose(s1), marker_size_mm, q=q1.tolist())
+    return calibrate(frames, camera_pose(s1, T_flange_camera), marker_size_mm, q=q1.tolist())

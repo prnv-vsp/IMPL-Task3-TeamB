@@ -115,7 +115,7 @@ def rcm_strokes_plan(geom: RcmGeometry, board: BoardGeometry, strokes: list[Stro
         return np.array([cu, cv, lift + rs.hover])
 
     out, mt, d = geom.lift_out(rs.above_plate), rs.min_move_s, -depth
-    passed = geom.height - geom.hole.thickness / 2 - rs.below_plate                 # tip just below the plate
+    passed = geom.height + geom.hole.bottom - rs.below_plate                      # tip just below the plate
     if passed <= rs.lift:
         raise ValueError("The plate is too close to the board for the retraction between strokes.")
     plan = PathPlan(np.eye(3), np.eye(3), ramp_s=0.0)

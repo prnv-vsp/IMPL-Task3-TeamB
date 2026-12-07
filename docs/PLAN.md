@@ -2,6 +2,14 @@
 
 Status: draft (Timo), before reading the RCM paper. Steps 1-4 (planning side) done, see below.
 
+## Documents
+
+- `assignment.pdf`: the GitLab README of the course repo. Its text still describes a helix in free space and has
+  parts copied from older assignments; our task is drawing through the hole, as described here.
+- `reference/Sadeghian2018_RCM_reference_paper.pdf`: RCM reference paper (RCM-constrained Jacobian), with
+  `reference/RCM_context.png` and `reference/RCM_graphs.png`.
+- `../cad/`: RCM tool (pen extension) and assembly with the hole plate (STEP, STL).
+
 ## Setup
 
 - FR3 with a long extension; the pen is rigid in it. The camera is on the flange.
@@ -24,6 +32,18 @@ O_T_EE = [R | p]                 EE = pen tip
 ```
 
 So every pose passes through c, and SmoothPath / minimum jerk / rounded corners from EraseBot stay as they are.
+
+## Compared with the paper (Sadeghian et al. 2018)
+
+The paper works at velocity level: the insertion depth is a virtual prismatic joint, the constraint v_RCM = 0
+eliminates 3 joint velocities, and the remaining ones follow the RCM-constrained Jacobian Jc with closed-loop
+inverse kinematics (q_dot = Jc^+ (x_dot_des + Kp (x_des - x))). It targets surgical tools with an extra wrist and a
+possibly moving trocar.
+
+We work at position level: our pen has no wrist and the hole is fixed, so a tip point fixes the whole pose up to
+the roll, and the RCM holds exactly in every planned pose. The robot's own controller tracks that pose. Both give the
+same motion for a rigid tool; the paper's form becomes Plan B (step 5) if the tracked axis drifts too far from c,
+e.g. joint velocity control with Jc and the Jacobian from libfranka, with feedback on the RCM error.
 
 ## Steps
 
@@ -48,6 +68,7 @@ So every pose passes through c, and SmoothPath / minimum jerk / rounded corners 
 
 ## Open
 
-- Plate thickness, shaft diameter of the extension at the hole.
 - Who calibrates the flange-camera transform.
-- RCM paper: does it change the pose formula or the control (Plan A / B)?
+- How far the pen sticks out of the tube (gives the pen length; CAD: flange face -> tube end 257.5 mm).
+- The tube (Ø19) in the hole (Ø21) leaves 1 mm per side upright, ~0.2 mm at the edge of a 150 mm circle;
+  about 157 mm is the largest circle with 0.1 mm left. The hole calibration uncertainty adds to the clearance.
