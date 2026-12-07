@@ -227,7 +227,8 @@ class ControlModeTests(unittest.TestCase):
         self.assertEqual(robot.mode, plf.ControllerMode.JointImpedance)
         self.assertIn("joint_impedance", robot.calls)
         self.assertNotIn("cartesian_impedance", robot.calls)
-        self.assertTrue(any("POSITION control" in t and "no force control" in t for t in logs), logs)
+        self.assertTrue(any("POSITION control" in t and "no force control" in t and "RCM feedback off" in t
+                            for t in logs), logs)
         self.assertTrue(any("force control: mean" in t for t in logs) is False)
 
     def test_impedance_control_is_the_default(self):
@@ -261,6 +262,17 @@ class ControlModeTests(unittest.TestCase):
         finally:
             _ArmWithC.readOnce = arm_read
             jobs.RUN_DIR = old_dir
+
+    def test_min_jerk_line_has_no_acceleration_steps(self):
+        line = [Stroke(points=[(150, 150), (180, 150)])]
+        jerks = []
+        for mj in (False, True):
+            board, hole, geom, T0, plan, rs = setup(strokes=line, rs=RcmSettings(speed=0.03, min_jerk_lines=mj))
+            ts = np.arange(0, plan.duration, 0.001)
+            P = np.array([plan(t)[0] for t in ts])
+            jerks.append(np.abs(np.diff(P, 3, axis=0)).max() / 0.001 ** 3)
+        self.assertGreater(jerks[0], 100)          # constant-acceleration ramps: acceleration steps
+        self.assertLess(jerks[1], 10)              # minimum jerk: smooth
 
     def test_unknown_control_is_refused(self):
         board, hole, geom, T0, plan, rs = setup()
