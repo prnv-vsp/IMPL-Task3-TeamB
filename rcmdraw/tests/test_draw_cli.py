@@ -30,3 +30,11 @@ def test_too_big_is_refused(tmp_path, capsys):
     with pytest.raises(SystemExit, match="make --diameter smaller"):
         _run(tmp_path, 150)
     assert "tilt" in capsys.readouterr().out
+
+
+def test_line_plan(tmp_path, capsys):
+    assert draw_cli.main(["172.16.0.2", "--board", str(BOARD), "--hole", _hole(tmp_path, height_mm=220.0),
+                          "--pen-length", "350", "--line", "30", "--angle", "90", "--control", "position",
+                          "--plan-only"]) == 0
+    out = capsys.readouterr().out
+    assert "a 30 mm line at 90 deg from below the hole" in out and "plan OK" in out
