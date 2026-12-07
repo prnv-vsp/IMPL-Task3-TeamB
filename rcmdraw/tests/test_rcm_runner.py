@@ -263,16 +263,17 @@ class ControlModeTests(unittest.TestCase):
             _ArmWithC.readOnce = arm_read
             jobs.RUN_DIR = old_dir
 
-    def test_min_jerk_line_has_no_acceleration_steps(self):
+    def test_strokes_have_no_acceleration_steps(self):
         line = [Stroke(points=[(150, 150), (180, 150)])]
         jerks = []
-        for mj in (False, True):
-            board, hole, geom, T0, plan, rs = setup(strokes=line, rs=RcmSettings(speed=0.03, min_jerk_strokes=mj))
+        for kw in (dict(stroke_smooth_s=0.0), {}, dict(min_jerk_strokes=True)):
+            board, hole, geom, T0, plan, rs = setup(strokes=line, rs=RcmSettings(speed=0.03, **kw))
             ts = np.arange(0, plan.duration, 0.001)
             P = np.array([plan(t)[0] for t in ts])
             jerks.append(np.abs(np.diff(P, 3, axis=0)).max() / 0.001 ** 3)
-        self.assertGreater(jerks[0], 100)          # constant-acceleration ramps: acceleration steps
-        self.assertLess(jerks[1], 10)              # minimum jerk: smooth
+        self.assertGreater(jerks[0], 100)          # constant-acceleration ramps (as before): acceleration steps
+        self.assertLess(jerks[1], 25)              # default: the ramps smoothed over 50 ms
+        self.assertLess(jerks[2], 10)              # one minimum-jerk move
 
     def test_min_jerk_circle_is_smooth(self):
         th = np.linspace(0, 2 * np.pi, 6284)

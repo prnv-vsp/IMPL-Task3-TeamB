@@ -92,6 +92,18 @@ class AppTests(unittest.TestCase):
         self.assertEqual([e.value for e in at.exception], [])
         self.assertEqual(at.session_state["dry_gap_mm"], 5.0)
 
+    def test_position_control(self):
+        at = self.run_app()
+        self.assertEqual(at.session_state["control"], "impedance")
+        self.assertEqual([n for n in at.number_input if n.key == "depth_mm"], [])     # only with position control
+        at.radio(key="control").set_value("position").run()
+        depth = at.number_input(key="depth_mm")
+        self.assertEqual(depth.value, 0.0)
+        self.assertTrue(at.slider(key="force_n").disabled)
+        depth.set_value(0.2).run()
+        self.assertEqual([e.value for e in at.exception], [])
+        self.assertAlmostEqual(at.session_state["depth_mm"], 0.2)
+
     def test_simulate_and_stop(self):
         at = self.run_app()
         self.button(at, "Simulate").click().run()
