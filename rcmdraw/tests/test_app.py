@@ -29,6 +29,8 @@ class AppTests(unittest.TestCase):
         patches = [mock.patch.object(config, "SETUP_LOCAL", self.tmp / "rcm_setup.local.yaml"),
                    mock.patch.object(config, "HOLE", self.tmp / "hole_calibration.local.yaml"),
                    mock.patch.object(config, "HOLE_OLD", self.tmp / "hole_calibration.yaml"),
+                   mock.patch.object(config, "HAND_EYE_RECORD", self.tmp / "hand_eye.local.yaml"),
+                   mock.patch.object(config, "TCP_RECORD", self.tmp / "tcp_pivot_calibration.local.yaml"),
                    mock.patch.object(home, "CONFIG", self.tmp / "robot_home.local.json"),
                    mock.patch.object(calibration, "CONFIG", self.tmp / "board_calibration.local.yaml"),
                    mock.patch.object(calibration, "SHARED_CONFIG", self.tmp / "board_calibration.yaml")]

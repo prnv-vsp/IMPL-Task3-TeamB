@@ -107,6 +107,10 @@ def start_check(geom, tip, above_plate: float) -> str | None:
     return None
 
 
+START_MISMATCH_MM = 20.0     # commanded vs measured start pose: more is not sag but a stale pose
+START_MISMATCH_DEG = 5.0
+
+
 def ne_to_tip(state, F_T_tip) -> np.ndarray:
     """NE_T_EE for set_EE so that EE = the pen tip: set_EE is relative to the nominal end effector (NE) set in Desk
     (e.g. the Franka Hand, 103.4 mm), the TCP calibration measures from the flange. F_T_NE = F_T_EE * inv(NE_T_EE)."""
@@ -149,7 +153,19 @@ def run_draw(job: dict, update, log, stop) -> None:
     robot.set_EE(ne_to_tip(robot.read_once(), F_T_tip).reshape(-1, order="F").tolist())   # O_T_EE = the pen tip
     try:
         from .pose_runner import as_T
-        T0 = as_T(robot.read_once().O_T_EE_c)                              # start exactly at the commanded pose
+        s0 = robot.read_once()
+        # Start exactly at the last COMMANDED pose: libfranka's motion generator continues from it (a first command
+        # anywhere else is a velocity / acceleration discontinuity). It must agree with the measured pose, else it
+        # is stale (e.g. from before set_EE) and the run must not start.
+        T0 = as_T(s0.O_T_EE_c)
+        Tm = as_T(s0.O_T_EE)
+        d_mm = float(np.linalg.norm(Tm[:3, 3] - T0[:3, 3]) * 1000)
+        d_deg = float(np.degrees(np.arccos(np.clip((np.trace(Tm[:3, :3].T @ T0[:3, :3]) - 1) / 2, -1, 1))))
+        log(f"start pose: commanded tip {np.round(T0[:3, 3], 4).tolist()} m, measured "
+            f"{np.round(Tm[:3, 3], 4).tolist()} m ({d_mm:.1f} mm, {d_deg:.1f}° apart)")
+        if d_mm > START_MISMATCH_MM or d_deg > START_MISMATCH_DEG:
+            raise RuntimeError(f"Not starting: the robot's last commanded pose is {d_mm:.0f} mm / {d_deg:.0f}° from "
+                               "the measured one (stale, end effector changed?). Go to home again, then draw.")
         geom = RcmGeometry.build(board.T_base_drawing, hole, T0[:3, :3])
         why = start_check(geom, T0[:3, 3], rs.above_plate)
         if why:

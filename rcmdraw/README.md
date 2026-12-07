@@ -63,6 +63,12 @@ python3 -m venv .venv && .venv/bin/pip install -r requirements.txt     # once
 | Calibration | Live camera with the detected markers; hand-eye calibration with the ChArUco board (board sizes in the expander; guide the arm to 15+ views, Add view, Solve, Save); TCP (pen length): tip on one fixed point, hand-guide 4+ tilted poses, Record pose, Save (Yash's pivot method, reads only); board calibration (camera or YAML); hole calibration (YAML) |
 | Drawing | Pick or upload an SVG, size (default 150 mm circle, max 200 mm) and shift, motion settings, board preview (EraseBot look: grid, markers, area outside the drawing circle shaded, moves dashed), check against the limits, Simulate (the drawing job on the MuJoCo sim, viewer + live board view; without mujoco: playback on the board view), Stop, Draw on the robot (or in the MuJoCo sim) with live RCM error and forces, dry-run toggle |
 
+Every calibration tab (Hand-eye, TCP, Board, Hole) shows on top what is loaded and from where (this PC's file, the
+team file, loaded by hand, or none), its data, "Save to a file", and "Load from a file": for this session only (this
+PC's own is used again after a reload) or saved on this PC. By default this PC's files are used; calibrations made
+before (also `hand_eye.local.yaml` / `tcp_pivot_calibration.local.yaml` alone, an old `hole_calibration.yaml`) load
+as they are.
+
 Order at the robot: Robot (connect, home) → Calibration (hand-eye once, then board, hole) → Drawing.
 
 Camera: as in EraseBot, "Auto" uses the D435 when it is plugged in and free, else a simulated camera that shows the

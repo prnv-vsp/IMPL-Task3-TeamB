@@ -172,11 +172,13 @@ def _dimensions() -> None:
             if default > maximum:
                 st.error("The default circle must not be larger than the max.")
             else:
-                s["draw_circle"].update(default_mm=default, max_mm=maximum)
-                s["hole"].update(diameter_mm=diameter, plate_thickness_mm=thickness, fillet_mm=fillet,
-                                 min_clearance_mm=clearance)
-                s["pen"].update(shaft_diameter_mm=shaft, length_mm=length, flange_above_plate_mm=flange)
-                config.save_setup(s)
+                from .cal_store import save_setup_values
+                ss.cal_manual.pop("tcp", None)                # a typed pen length replaces one loaded by hand
+                save_setup_values({"draw_circle": dict(default_mm=default, max_mm=maximum),
+                                   "hole": dict(diameter_mm=diameter, plate_thickness_mm=thickness, fillet_mm=fillet,
+                                                min_clearance_mm=clearance),
+                                   "pen": dict(shaft_diameter_mm=shaft, length_mm=length,
+                                               flange_above_plate_mm=flange)})
                 state.reload_calibrations()
                 state.flash("success", "Dimensions saved (config/rcm_setup.local.yaml, this PC).")
                 st.rerun()

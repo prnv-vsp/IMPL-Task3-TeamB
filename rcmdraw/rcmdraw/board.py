@@ -32,6 +32,19 @@ class BoardGeometry:
                                                       # the eraser); None: the eraser uses T_base_drawing too
     source: str = "default size"
     warnings: list[str] = field(default_factory=list)
+    marker_centres_base: dict | None = None   # {0..3: base-frame centre (m)} from the calibration, if known
+
+    def marker_middle_base(self) -> np.ndarray:
+        """Middle of the area the 4 markers span: the mean of their centres, on the drawing plane (base frame, m).
+        Without the marker centres: the middle of the width x height rectangle."""
+        if self.T_base_drawing is None:
+            raise ValueError("Board not calibrated: no T_base_drawing.")
+        if not self.marker_centres_base:
+            return self.to_base(self.width_mm / 2, self.height_mm / 2)
+        T = np.asarray(self.T_base_drawing, float)
+        m = np.mean([np.asarray(p, float) for p in self.marker_centres_base.values()], axis=0)
+        n = T[:3, 2]
+        return m - ((m - T[:3, 3]) @ n) * n
 
     # ---------- UI <-> drawing frame ----------
     def to_drawing(self, x_mm, y_mm):
@@ -120,7 +133,7 @@ class BoardGeometry:
         Te = np.asarray(d["T_base_drawing_eraser"], float) if d.get("T_base_drawing_eraser") is not None else None
         return cls(width_mm=round(width, 1), height_mm=round(height, 1), margin_mm=margin_mm,
                    marker_size_mm=marker_size_mm, T_base_drawing=T, source=source, warnings=warnings,
-                   T_base_drawing_eraser=Te)
+                   T_base_drawing_eraser=Te, marker_centres_base=c)
 
     def frame_for(self, tool: str) -> np.ndarray | None:
         """The drawing frame a tool works in: the eraser's own touched plane if there is one."""
