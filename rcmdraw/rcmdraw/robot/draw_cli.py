@@ -22,7 +22,7 @@ import numpy as np
 
 from .. import config
 from ..board import BoardGeometry
-from ..drawing import load_svg, svg_to_strokes
+from ..drawing import Stroke, load_svg, svg_to_strokes
 from ..layout import circle_centre_mm, fit_in_circle, plan_drawing
 from .jobs import draw_job
 from .process import ProcessRunner
@@ -102,6 +102,11 @@ def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("robot_ip", nargs="?", default="172.16.0.2", help='robot IP, or "sim" for the MuJoCo sim')
     ap.add_argument("--svg", default=str(ROOT / "svg" / "circle-100mm.svg"))
+    ap.add_argument("--line", type=float, metavar="MM",
+                    help="instead of an SVG: one straight line this long, from the point below the hole outwards "
+                         "(insert straight down, then a smooth minimum-jerk move)")
+    ap.add_argument("--angle", type=float, default=0.0, metavar="DEG",
+                    help="--line direction on the board: 0 = along the board x (marker 0 -> 1), 90 = along y")
     ap.add_argument("--diameter", type=float, default=50.0,
                     help="circle around the point below the hole the drawing is scaled into (mm)")
     ap.add_argument("--dx", type=float, default=0.0, help="shift on the board (mm)")
@@ -131,21 +136,32 @@ def main(argv=None):
     board, hole, L, pen_xy = load_inputs(args, setup)
     describe(board, hole, L, pen_xy)
 
-    drawing = load_svg(Path(args.svg).read_bytes())
     geom = config.geometry(board, hole)
-    placement = fit_in_circle(drawing, circle_centre_mm(board, geom), args.diameter, args.dx, args.dy)
-    strokes = svg_to_strokes(drawing, placement)
-    if not strokes:
-        sys.exit(f"{args.svg}: no strokes to draw")
-    for w in drawing.warnings:
-        print(f"svg: {w}")
     rs = RcmSettings(push_n=args.force, speed=args.speed / 1000, lift=args.lift / 1000)
+    if args.line:
+        x0, y0 = circle_centre_mm(board, geom)
+        x0, y0 = x0 + args.dx, y0 + args.dy
+        a = np.radians(args.angle)
+        strokes = [Stroke(points=[(x0, y0), (x0 + args.line * np.cos(a), y0 + args.line * np.sin(a))])]
+        rs.min_jerk_lines = True
+        name = f"line-{args.line:g}mm"
+        what_drawn = f"a {args.line:g} mm line at {args.angle:g} deg from below the hole"
+    else:
+        drawing = load_svg(Path(args.svg).read_bytes())
+        placement = fit_in_circle(drawing, circle_centre_mm(board, geom), args.diameter, args.dx, args.dy)
+        strokes = svg_to_strokes(drawing, placement)
+        if not strokes:
+            sys.exit(f"{args.svg}: no strokes to draw")
+        for w in drawing.warnings:
+            print(f"svg: {w}")
+        name = Path(args.svg).stem
+        what_drawn = f"{Path(args.svg).name} in a {args.diameter:g} mm circle"
     if args.depth is not None:
         rs.depth = args.depth / 1000
     elif args.control == "position":
         rs.depth = 0.0                                  # stiff: no planned push into the board
     plan, summary, _ = plan_drawing(board, geom, config.limits(setup), strokes, rs)
-    print(f"plan:  {Path(args.svg).name} in a {args.diameter:g} mm circle: {summary.strokes} strokes, "
+    print(f"plan:  {what_drawn}: {summary.strokes} strokes, "
           f"{summary.length_mm:.0f} mm pen down, {summary.duration_s:.1f} s, max tilt {summary.max_tilt_deg:.1f} deg, "
           f"reaches a {summary.max_circle_mm:.0f} mm circle around the hole")
     if not summary.ok:
@@ -155,7 +171,6 @@ def main(argv=None):
     if args.plan_only:
         return 0
 
-    name = Path(args.svg).stem
     if args.dry_run is not None:
         rs.hover = args.dry_run / 1000
         what = f"DRY RUN {args.dry_run:g} mm above the board"

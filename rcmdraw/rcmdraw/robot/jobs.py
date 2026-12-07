@@ -149,6 +149,8 @@ def run_draw(job: dict, update, log, stop) -> None:
     strokes = [Stroke(points=[tuple(p) for p in pts]) for pts in job["strokes"]]
     rs = RcmSettings(**job.get("settings", {}))
     safety = Safety(**job["safety"]) if job.get("safety") else Safety(max_axial_n=axial_stop(rs.push_n))
+    if job.get("control") == "position" and not job.get("safety"):
+        safety.rcm_gain = 0.0        # the stiff joint controller holds the axis; the feedback would oscillate
     L = float(job["pen_length_m"])
     dry = rs.hover > 0
     control = job.get("control", "impedance")
@@ -191,6 +193,7 @@ def run_draw(job: dict, update, log, stop) -> None:
         plan = rcm_strokes_plan(geom, board, strokes, T0[:3, 3], T0[:3, :3], rs)
         log(f"{job.get('name', 'drawing')}: {len(strokes)} strokes, plan {plan.duration:.1f} s, pen {L * 1000:.1f} mm "
             f"flange -> tip, " + ("POSITION control (joint impedance), " if position else "impedance control, ")
+            + ("RCM feedback off, " if safety.rcm_gain <= 0 else "")
             + (f"DRY RUN {rs.hover * 1000:.0f} mm retracted" if dry else f"{rs.push_n:g} N along the pen" if push
                else f"no force control, pen {rs.depth * 1000:.2f} mm into the board") + f" | stops: {safety.max_axial_n:g} N axial, {safety.max_lateral_n:g} N lateral, "
             f"RCM {safety.max_rcm_mm:g} mm | hole {hole.source}")
