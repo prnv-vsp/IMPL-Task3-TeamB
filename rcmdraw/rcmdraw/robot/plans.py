@@ -59,9 +59,13 @@ class SmoothPath:
     end and a reversal. A forward and a backward pass limit the change of speed to a_tan; each cell (<= ds long) then
     runs with constant acceleration, so the speed is continuous and the acceleration changes by at most
     ~a_lat + 2 a_tan from one 1 ms tick to the next (~1500 m/s^3; Franka allows 6500 m/s^3).
+
+    smooth_s > 0: the progress along the path s(t) is averaged over a window of smooth_s (the path itself is
+    unchanged). Every acceleration step becomes a ramp: the acceleration is continuous, the jerk at most
+    ~2 a_tan / smooth_s (20 m/s^3 at 50 ms), the speed never above the unsmoothed one; the path takes smooth_s longer.
     """
 
-    def __init__(self, pts, v_max, max_cut=0.0008, a_lat=0.5, a_tan=0.5, ds=0.0002):
+    def __init__(self, pts, v_max, max_cut=0.0008, a_lat=0.5, a_tan=0.5, ds=0.0002, smooth_s=0.0):
         Q = []
         for p in np.asarray(pts, float).reshape(-1, 3):        # drop repeated points
             if not Q or np.linalg.norm(p - Q[-1]) > 1e-7:
@@ -127,6 +131,9 @@ class SmoothPath:
         self.T = np.concatenate([[0.0], np.cumsum(dt)])
         self.duration = float(self.T[-1])
         self.length = float(s[-1])
+        self._smooth = None
+        if smooth_s > 0 and self.duration > 0:
+            self._smooth_timing(float(smooth_s))
 
     @staticmethod
     def _line(elems, vlim, a, b, v_max):
@@ -136,7 +143,37 @@ class SmoothPath:
             elems.append(("line", np.asarray(a, float).copy(), d / L, L))
             vlim.append(v_max)
 
+    def _s_raw(self, t):
+        """s(t) of the unsmoothed profile, vectorised; 0 before the start, the length after the end."""
+        t = np.clip(np.asarray(t, float), 0.0, self.T[-1])
+        k = np.clip(np.searchsorted(self.T, t, side="right") - 1, 0, len(self.s) - 2)
+        tau = t - self.T[k]
+        return np.minimum(self.s[k] + self.v[k] * tau + 0.5 * self.acc[k] * tau * tau, self.s[k + 1])
+
+    def _smooth_timing(self, w, dt=0.001):
+        """s_f(t) = mean of s_raw over [t - w, t], tabulated every dt with its speed for cubic Hermite lookup."""
+        n = max(1, int(round(w / dt)))
+        w = n * dt
+        T_raw = self.duration
+        t = np.arange(-w, T_raw + w + dt / 2, dt)
+        S = np.concatenate([[0.0], np.cumsum(self._s_raw(t))]) * dt           # integral of s_raw on the grid
+        sf = (S[n:] - S[:-n]) / w                                              # trailing mean, grid t[n-1:]
+        tg = t[n - 1:] + dt / 2 - (t[n - 1] + dt / 2)                          # 0 .. T_raw + w
+        vf = (self._s_raw(tg) - self._s_raw(tg - w)) / w                       # exact speed of the mean
+        sf = np.clip(sf, 0.0, self.length)
+        sf[0], vf[0] = 0.0, 0.0
+        self._smooth = (tg, sf, vf, dt)
+        self.duration = float(tg[-1])
+
     def s_at(self, t) -> float:
+        if self._smooth is not None:
+            tg, sf, vf, dt = self._smooth
+            t = min(max(t, 0.0), self.duration)
+            k = min(int(t / dt), len(tg) - 2)
+            x = (t - tg[k]) / dt
+            h00, h10, h01, h11 = 2 * x**3 - 3 * x**2 + 1, x**3 - 2 * x**2 + x, -2 * x**3 + 3 * x**2, x**3 - x**2
+            return float(min(max(h00 * sf[k] + h10 * dt * vf[k] + h01 * sf[k + 1] + h11 * dt * vf[k + 1], 0.0),
+                             self.length))
         t = min(max(t, 0.0), self.duration)
         k = min(max(int(np.searchsorted(self.T, t, side="right")) - 1, 0), len(self.s) - 2)
         tau = t - self.T[k]
@@ -190,9 +227,10 @@ class PathPlan:
         self.moves.append(_Move(P, s, t, f0, f1, stroke))
         return self
 
-    def smooth(self, pts, speed, f0=0.0, f1=0.0, stroke=-1, max_cut=0.0008, a_lat=0.5, a_tan=0.5):
-        """A polyline without stops at its corners and without velocity jumps (SmoothPath); speed = cruise speed."""
-        path = SmoothPath(pts, speed, max_cut, a_lat, a_tan)
+    def smooth(self, pts, speed, f0=0.0, f1=0.0, stroke=-1, max_cut=0.0008, a_lat=0.5, a_tan=0.5, smooth_s=0.0):
+        """A polyline without stops at its corners and without velocity jumps (SmoothPath); speed = cruise speed.
+        smooth_s > 0: also without acceleration steps (see SmoothPath)."""
+        path = SmoothPath(pts, speed, max_cut, a_lat, a_tan, smooth_s=smooth_s)
         P = np.asarray(pts, float).reshape(-1, 3)
         self._t0.append(self.duration)
         self.moves.append(_Move(P, np.zeros(len(P)), max(path.duration, 1e-3), f0, f1, stroke, path))
