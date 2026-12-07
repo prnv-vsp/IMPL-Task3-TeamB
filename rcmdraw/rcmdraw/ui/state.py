@@ -6,6 +6,7 @@ import logging
 import streamlit as st
 
 from .. import config
+from . import cal_store
 from ..robot.playback import PlaybackRunner
 from ..robot.process import ProcessRunner
 from ..robot.rcm_plans import RcmSettings
@@ -35,6 +36,7 @@ def init() -> None:
     ss.setdefault("planned", None)           # (key, strokes, plan, summary, uvl)
     ss.setdefault("he_views", [])            # hand-eye views
     ss.setdefault("he_result", None)
+    ss.setdefault("cal_manual", {})          # calibrations loaded by hand, this session only (cal_store)
 
 
 def keep_widget_values() -> None:
@@ -61,6 +63,10 @@ def reload_calibrations() -> None:
     except Exception as exc:
         ss.hole_error = f"{type(exc).__name__}: {exc}"
         _log.error("hole calibration could not be read", exc_info=exc)
+    try:
+        cal_store.apply_manual_board_hole()              # a board / hole loaded by hand for this session
+    except Exception as exc:
+        _log.error("calibration loaded by hand could not be applied", exc_info=exc)
 
 
 def active():

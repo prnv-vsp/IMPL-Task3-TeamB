@@ -19,6 +19,10 @@ SETUP = CONFIG_DIR / "rcm_setup.yaml"                  # team values (tracked, w
 SETUP_LOCAL = CONFIG_DIR / "rcm_setup.local.yaml"      # what the UI saves on this PC (not tracked), wins over SETUP
 HOLE = CONFIG_DIR / "hole_calibration.local.yaml"     # this PC's hole calibration (not tracked)
 HOLE_OLD = CONFIG_DIR / "hole_calibration.yaml"       # where it was before (still read if there is no local file)
+# Records the calibrations write besides the setup: read when the setup has no value (e.g. Yash's tcp_pivot run on
+# the command line without --save-setup), so nothing calibrated on this PC has to be done again
+HAND_EYE_RECORD = CONFIG_DIR / "hand_eye.local.yaml"
+TCP_RECORD = CONFIG_DIR / "tcp_pivot_calibration.local.yaml"
 SVG_DIR = ROOT / "svg"
 
 DEMO_HEIGHT_M = 0.220
@@ -49,7 +53,30 @@ def load_setup(path: Path | None = None, local: Path | None = None) -> dict:
         d[k] = d[k] or {}
     d["draw_circle"].setdefault("default_mm", 150.0)
     d["draw_circle"].setdefault("max_mm", 200.0)
+    if local is None:
+        _from_records(d)
     return d
+
+
+def _from_records(d: dict) -> None:
+    """Hand-eye and TCP from their record files if the setup has none."""
+    try:
+        if d["camera"].get("T_flange_camera") is None and HAND_EYE_RECORD.exists():
+            r = _read(HAND_EYE_RECORD)
+            if r.get("T_flange_camera") is not None:
+                d["camera"]["T_flange_camera"] = r["T_flange_camera"]
+                d["camera"].setdefault("hand_eye", {k: r.get(k) for k in ("stamp", "method", "spread_mm")})
+                if isinstance(r.get("target"), dict) and not d["camera"].get("charuco"):
+                    d["camera"]["charuco"] = r["target"]
+        if d["pen"].get("length_mm") is None and TCP_RECORD.exists():
+            r = _read(TCP_RECORD)
+            if r.get("pen_length_mm") is not None:
+                d["pen"]["length_mm"] = round(float(r["pen_length_mm"]), 2)
+                t = r.get("flange_to_tip_m")
+                if t is not None:
+                    d["pen"]["tip_offset_mm"] = [round(float(t[0]) * 1000, 2), round(float(t[1]) * 1000, 2)]
+    except Exception:                                  # a broken record must not stop the app
+        pass
 
 
 def save_setup(setup: dict, local: Path | None = None, team: Path | None = None) -> None:
@@ -88,11 +115,40 @@ def T_flange_camera(setup: dict):
 # ---------------------------------------------------------------- calibrations
 def load_hole(setup: dict, path: Path | None = None) -> Hole | None:
     """The hole calibration, or None if there is none yet."""
-    if path is None:
-        path = HOLE if HOLE.exists() or not HOLE_OLD.exists() else HOLE_OLD
-    if not Path(path).exists():
+    path = path or hole_file()
+    if path is None or not Path(path).exists():
         return None
     return Hole.from_yaml(path, setup)
+
+
+def hole_file() -> Path | None:
+    """The file the hole calibration comes from: this PC's, else the old name, else None."""
+    for p in (HOLE, HOLE_OLD):
+        if p.exists():
+            return p
+    return None
+
+
+def board_file() -> Path | None:
+    """The file the board calibration comes from: this PC's, else the team standard, else None."""
+    from . import calibration
+    for p in (calibration.CONFIG, calibration.SHARED_CONFIG):
+        if p.exists():
+            return p
+    return None
+
+
+def setup_origin(section: str, key: str) -> Path | None:
+    """Which setup file a value comes from: this PC's (SETUP_LOCAL), the team's (SETUP), or None (not set)."""
+    for p in (SETUP_LOCAL, SETUP):
+        v = (_read(p).get(section) or {})
+        if isinstance(v, dict) and v.get(key) is not None:
+            return p
+    record = {("camera", "T_flange_camera"): (HAND_EYE_RECORD, "T_flange_camera"),
+              ("pen", "length_mm"): (TCP_RECORD, "pen_length_mm")}.get((section, key))
+    if record and _read(record[0]).get(record[1]) is not None:
+        return record[0]
+    return None
 
 
 def hole_from_text(text: str, setup: dict) -> Hole:
@@ -101,11 +157,8 @@ def hole_from_text(text: str, setup: dict) -> Hole:
 
 def load_board() -> BoardGeometry | None:
     """This PC's board calibration (local file, else the team standard), or None."""
-    from . import calibration
-    for p in (calibration.CONFIG, calibration.SHARED_CONFIG):
-        if p.exists():
-            return BoardGeometry.from_calibration(p)
-    return None
+    p = board_file()
+    return None if p is None else BoardGeometry.from_calibration(p)
 
 
 def demo_board() -> BoardGeometry:

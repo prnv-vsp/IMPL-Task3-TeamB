@@ -11,7 +11,7 @@ from .. import calibration, camera, config, handeye
 from ..robot import tcp_pivot
 from ..robot.pose import MONITOR
 from ..vision.rectify import annotate, layout_problem
-from . import state
+from . import cal_store, state
 
 
 def page() -> None:
@@ -98,6 +98,81 @@ def _camera_view() -> None:
             except ValueError:
                 pass
     live()
+
+
+# ---------------------------------------------------------------- what is loaded; load / save by hand
+def _summary(kind: str) -> str:
+    ss = st.session_state
+    if kind == "handeye":
+        T = config.T_flange_camera(ss.setup)
+        if T is None:
+            return "the camera uses the old hand mount as a placeholder"
+        he = ss.setup["camera"].get("hand_eye") or {}
+        extra = ", ".join(str(x) for x in (f"{he['views']} views" if he.get("views") else None,
+                                           f"scatter {he['spread_mm']} mm" if he.get("spread_mm") is not None else None,
+                                           he.get("stamp")) if x)
+        return f"lens at {np.round(T[:3, 3] * 1000, 1).tolist()} mm in the flange frame" + (f" ({extra})" if extra else "")
+    if kind == "tcp":
+        L = ss.setup["pen"].get("length_mm")
+        if L is None:
+            return "no pen length: drawing on the robot needs it"
+        xy = ss.setup["pen"].get("tip_offset_mm") or [0, 0]
+        return f"pen length {float(L):.1f} mm, tip {np.hypot(*xy):.2f} mm off the flange axis"
+    if kind == "board":
+        b = ss.board
+        return "the app uses a demo board" if b is None else f"{b.width_mm:.1f} × {b.height_mm:.1f} mm"
+    h = ss.hole
+    return (f"the app assumes the hole {config.DEMO_HEIGHT_M * 1000:.0f} mm above the middle of the board (demo)"
+            if h is None else f"centre {np.round(h.centre * 1000, 1).tolist()} mm (base), ±{h.uncertainty * 1000:.1f} mm")
+
+
+def _use_upload(kind: str, save: bool) -> None:
+    f = st.session_state.get(f"cal_up_{kind}")
+    if f is None:
+        return
+    try:
+        txt = f.getvalue().decode()
+        if save:
+            cal_store.save_on_pc(kind, txt)
+            state.flash("success", f"{cal_store.KINDS[kind]} calibration from {f.name} saved on this PC: used on every "
+                                   "start from now on.")
+        else:
+            cal_store.use_for_session(kind, f.name, txt)
+            state.flash("success", f"{cal_store.KINDS[kind]} calibration from {f.name} used for this session; after "
+                                   "a reload this PC's own is used again.")
+    except Exception as exc:
+        state.flash("error", f"Not a {cal_store.KINDS[kind].lower()} calibration: {exc}", exc)
+
+
+def _store(kind: str) -> None:
+    """Which calibration is loaded and from where, its data, save it to a file, load one from a file."""
+    where, loaded = cal_store.origin(kind)
+    manual = cal_store.manual(kind) is not None
+    msg = f"**Loaded:** {where} · {_summary(kind)}" if loaded else f"**Not calibrated:** {_summary(kind)}"
+    (st.warning if manual else st.success if loaded else st.info)(msg)
+    txt = cal_store.text(kind)
+    with st.expander("Data · save to a file · load from a file"):
+        if txt:
+            st.code(txt, language="yaml")
+            st.download_button("Save to a file", txt, file_name=cal_store.FILE_NAMES[kind], mime="text/yaml",
+                               key=f"cal_dl_{kind}")
+        else:
+            st.caption("Nothing to show or save yet.")
+        if manual:
+            c = st.columns(2)
+            c[0].button("Back to this PC's calibration", key=f"cal_back_{kind}", on_click=cal_store.back_to_pc,
+                        args=(kind,), width="stretch")
+            c[1].button("Save it on this PC", key=f"cal_keep_{kind}", width="stretch",
+                        on_click=lambda: cal_store.save_on_pc(kind, cal_store.manual(kind)["text"]))
+        up = st.file_uploader("Load from a file (YAML)", type=["yaml", "yml"], key=f"cal_up_{kind}")
+        if up is not None:
+            c = st.columns(2)
+            c[0].button("Use it for this session", key=f"cal_use_{kind}", on_click=_use_upload, args=(kind, False),
+                        width="stretch", help="This PC's own calibration stays as it is and is used again after a "
+                                              "reload.")
+            c[1].button("Use it and save it on this PC", key=f"cal_save_{kind}", on_click=_use_upload,
+                        args=(kind, True), type="primary", width="stretch",
+                        help="Replaces this PC's calibration: used on every start from now on.")
 
 
 # ---------------------------------------------------------------- hand-eye
@@ -197,9 +272,11 @@ def _views_list() -> None:
 def _save() -> None:
     ss = st.session_state
     r, target = ss.he_result, _charuco()
-    handeye.save(r, ss.he_views, ss.setup, config.CONFIG_DIR / "hand_eye.local.yaml", target)
-    ss.setup["camera"]["charuco"] = target.as_dict()
-    config.save_setup(ss.setup)
+    new = {}
+    handeye.save(r, ss.he_views, new, config.CONFIG_DIR / "hand_eye.local.yaml", target)
+    new["camera"]["charuco"] = target.as_dict()
+    ss.cal_manual.pop("handeye", None)                   # the new one replaces one loaded by hand
+    cal_store.save_setup_values(new)
     state.flash("success", f"Flange → camera saved ({len(ss.he_views)} views, target scatter "
                            f"{r.spread_mm:.1f} mm). Calibrate the board again with it.")
 
@@ -212,17 +289,11 @@ def _clear_views() -> None:
 
 def _hand_eye() -> None:
     ss = st.session_state
+    _store("handeye")
     st.markdown("Where the lens sits on the flange, with a **ChArUco board** lying still in the workspace. Guide "
                 "the arm by hand to different views of it (heights, tilts, turns about the camera axis), hold it "
                 f"still, **Add view**. At least {handeye.MIN_VIEWS} views, better {handeye.GOOD_VIEWS}+. Keep the "
                 "pen out of the hole.")
-    have = config.T_flange_camera(ss.setup)
-    he = ss.setup["camera"].get("hand_eye")
-    if have is None:
-        st.warning("Not calibrated yet: the camera uses the old hand mount as a placeholder.")
-    else:
-        st.caption(f"Current: lens at {np.round(have[:3, 3] * 1000, 1).tolist()} mm in the flange frame"
-                   + (f" · {he['views']} views, {he['spread_mm']} mm, {he['stamp']}" if he else ""))
     _charuco_defaults()
     locked = bool(ss.he_views)                       # the views were taken with these sizes
     with st.expander("ChArUco board", expanded=not locked and not (ss.setup["camera"].get("charuco"))):
@@ -309,8 +380,10 @@ def _tcp_save() -> None:
     ss = st.session_state
     r, R, p = _tcp_solution()
     tcp_pivot.save(tcp_pivot.OUT, list(R), list(p), r)
-    tcp_pivot.to_setup(ss.setup, r["t"])
-    config.save_setup(ss.setup)
+    new = {}
+    tcp_pivot.to_setup(new, r["t"])
+    ss.cal_manual.pop("tcp", None)
+    cal_store.save_setup_values(new)
     state.reload_calibrations()
     state.flash("success", f"Pen length {r['t'][2] * 1000:.1f} mm saved (this PC: config/rcm_setup.local.yaml, "
                            f"loaded on every start). The drawing uses it now.")
@@ -319,17 +392,12 @@ def _tcp_save() -> None:
 def _tcp() -> None:
     ss = st.session_state
     ss.setdefault("tcp_poses", [])
+    _store("tcp")
     st.markdown("Where the pen tip is (flange → tip), as a UR robot's TCP calibration: put the tip on **one fixed "
                 "sharp point** (e.g. a board corner, a cone), guide the arm by hand so the tip stays on it, and "
                 f"**Record pose** with the tool tilted different ways. At least {tcp_pivot.MIN_POSES} poses, better "
                 "6-8: straight down, then tilted 20-40° towards +x, −x, +y, −y. Only reads the robot pose, never "
                 "moves the arm.")
-    length = ss.setup["pen"].get("length_mm")
-    if length:
-        xy = ss.setup["pen"].get("tip_offset_mm") or [0, 0]
-        st.caption(f"Now: pen length {float(length):.1f} mm, tip {np.hypot(*xy):.2f} mm off the flange axis.")
-    else:
-        st.caption("Not calibrated yet: the drawing on the robot needs the pen length.")
     c = st.columns(3)
     c[0].button("Record pose", on_click=_tcp_record, type="primary", width="stretch", disabled=MONITOR.raw is None,
                 help="Hold the arm still: averages ~0.6 s of poses.")
@@ -376,33 +444,15 @@ def _board() -> None:
     ss = st.session_state
     if ss.board_error:
         st.error(f"Board calibration could not be read: {ss.board_error}")
+    _store("board")
     if ss.board is not None:
-        b = ss.board
-        st.success(f"Calibrated: {b.width_mm:.1f} × {b.height_mm:.1f} mm (marker 0→1, 0→3)")
-        st.caption(b.source)
-        for w in b.warnings:
+        for w in ss.board.warnings:
             st.warning(w)
-    else:
-        st.info("Not calibrated: the app uses a demo board.")
     if config.T_flange_camera(ss.setup) is None:
         st.caption("⚠ Do the hand-eye calibration first: without it the board lands where the old hand mount "
                    "would put it.")
     st.button("Calibrate with the camera", on_click=_calibrate_board, type="primary", disabled=MONITOR.raw is None,
               help="Robot connected and still, all 4 markers fully in view.")
-    up = st.file_uploader("Or load a board calibration (YAML)", type=["yaml", "yml"], key="board_upload")
-    if up is not None and st.button("Use this board calibration"):
-        try:
-            from ..board import BoardGeometry
-            text = up.getvalue().decode()
-            BoardGeometry.from_calibration(text)               # validate first
-            calibration.CONFIG.parent.mkdir(parents=True, exist_ok=True)
-            calibration.CONFIG.write_text(text)
-            state.reload_calibrations()
-            state.flash("success", "Board calibration loaded.")
-            st.rerun()
-        except Exception as exc:
-            state.flash("error", f"Not a board calibration: {exc}", exc)
-            st.rerun()
 
 
 # ---------------------------------------------------------------- hole
@@ -410,11 +460,9 @@ def _hole() -> None:
     ss = st.session_state
     if ss.hole_error:
         st.error(f"Hole calibration could not be read: {ss.hole_error}")
+    _store("hole")
     if ss.hole is not None:
         h = ss.hole
-        st.success(f"Calibrated: centre {np.round(h.centre * 1000, 1).tolist()} mm (base), "
-                   f"±{h.uncertainty * 1000:.1f} mm")
-        st.caption(h.source)
         if ss.board is not None:
             board, geom, _ = state.geometry()
             x, y = board.from_drawing(*geom.centre_uv)
@@ -422,19 +470,4 @@ def _hole() -> None:
             if h.normal is not None:
                 ang = np.degrees(np.arccos(np.clip(h.normal @ geom.n_board, -1, 1)))
                 st.caption(f"Plate tilted {ang:.1f}° against the board")
-    else:
-        st.info(f"No hole calibration ({config.HOLE.name}): the app assumes the hole "
-                f"{config.DEMO_HEIGHT_M * 1000:.0f} mm above the middle of the board (demo).")
-    up = st.file_uploader("Load a hole calibration (YAML, see hole_calibration/README.md)", type=["yaml", "yml"],
-                          key="hole_upload")
-    if up is not None and st.button("Use this hole calibration"):
-        try:
-            text = up.getvalue().decode()
-            config.hole_from_text(text, ss.setup)               # validate first
-            config.HOLE.write_text(text)
-            state.reload_calibrations()
-            state.flash("success", "Hole calibration loaded.")
-            st.rerun()
-        except Exception as exc:
-            state.flash("error", f"Not a hole calibration: {exc}", exc)
-            st.rerun()
+    st.caption("Format: hole_calibration/README.md.")
