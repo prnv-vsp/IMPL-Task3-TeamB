@@ -109,7 +109,10 @@ class Run:
         m, d, k = self.m, self.d, self.k
         mujoco.mj_jacSite(m, d, self.jp, self.jr, self.tcp)
         J = np.vstack([self.jp[:, :7], self.jr[:, :7]])
-        mujoco.mj_fullM(m, self.M, d.qM)
+        if hasattr(d, "qM"):                                  # MuJoCo up to 3.x (tested 3.6)
+            mujoco.mj_fullM(m, self.M, d.qM)
+        else:                                                 # newer: mj_fullM(m, d, dst), as franka_sim does
+            mujoco.mj_fullM(m, d, self.M)
         Minv = np.linalg.inv(self.M[:7, :7])
         Lam = np.linalg.inv(J @ Minv @ J.T + 1e-6 * np.eye(6))
         p, Rm = d.site_xpos[self.tcp].copy(), d.site_xmat[self.tcp].reshape(3, 3)

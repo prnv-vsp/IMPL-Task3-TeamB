@@ -37,6 +37,15 @@ PEN_TIP_RADIUS = 0.004                                   # rounded tip; the sim'
 TOOL_MASS = 0.10                                         # MEASURE (kg)
 PEN_MASS = 0.02                                          # MEASURE (kg)
 
+# --- Camera on the flange: Intel RealSense D435 colour camera, looking along the pen (tool z).
+#     MEASURE: the mount is not calibrated yet (rcm_setup.yaml camera.T_flange_camera: null); this is a plausible
+#     mount beside the flange disc. Optical frame = tool frame axes (z viewing direction, x right, y down).
+CAMERA_POS = (0.065, 0.0, 0.027)                         # optical centre in the tool frame (origin = flange face);
+                                                         # the 25 mm deep body sits just below the flange face
+CAMERA_FOVY = 42.5                                       # deg, D435 colour: 69.4 x 42.5 deg at 16:9
+CAMERA_RES = (1280, 720)                                 # width, height (px)
+CAMERA_MASS = 0.072                                      # D435 (kg)
+
 # --- Board
 ARUCO_SIZE = 0.050               # corner markers, DICT_4X4_50, id i at corner i
 BOARD_MARGIN = 0.05              # board box = the 4 marker centres + this margin
@@ -54,6 +63,7 @@ FLANGE_ABOVE_PLATE = _mm(_setup["pen"]["flange_above_plate_mm"])
 STAND_STL_HOLE = (0.194459, 0.220, 0.205869)             # c in the stand STL (x, y, z; y is up), fitted to the hole
 PLATE_CORE_RADIUS = 0.035                                # round part of the plate (the 3 lobes reach 49 mm)
 PLATE_SEGMENTS = 96                                      # the plate is a ring of convex wedges: a real hole
+STAND_RGBA = (0.80, 0.81, 0.83, 0.6)                     # light grey, see-through so the tube shows in the hole
 DRAW_CIRCLE_DEFAULT = _mm(_setup["draw_circle"]["default_mm"])    # drawing circle around the point below c
 DRAW_CIRCLE_MAX = _mm(_setup["draw_circle"]["max_mm"])
 LIFT = 0.010                     # pen retraction along its axis between strokes (JobSettings.lift_mm)

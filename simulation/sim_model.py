@@ -8,6 +8,9 @@ Names to use from code:
   geom "plate*", "stand*"  hole plate (funnel wedges) and lobes/legs (convex pieces of the CAD): they collide;
                     hole_geoms(m) lists them. "stand_mesh" is the CAD stand (visual only)
   site "hole"       hole centre c (the RCM point), plate normal = its z axis
+  camera "flange_cam"  D435 colour camera on the flange, looking along the pen (render it with mujoco.Renderer)
+  site "camera_optical"  its optical frame (z viewing direction, x right, y down in the image), as the app's
+                    T_flange_camera; camera_intrinsics(m) gives K
   qpos[:7], ctrl[:7]  arm joints / joint torques
 """
 import struct
@@ -61,7 +64,36 @@ def build_model(board: Board, hole: Hole | None = None, tip_from_flange=C.TIP_FR
     pen.add_geom(name="pen_tip", type=mujoco.mjtGeom.mjGEOM_SPHERE, pos=[0, 0, out - C.PEN_TIP_RADIUS],
                  size=[C.PEN_TIP_RADIUS, 0, 0], rgba=[0.05, 0.1, 0.4, 1], mass=0, **_CONTACT)
     pen.add_site(name="tcp", pos=[0, 0, out], size=[0.002, 0, 0])
-    return spec.compile()
+    _add_camera(tool)
+    m = spec.compile()
+    w, h = C.CAMERA_RES                                   # offscreen buffer big enough for the camera image
+    m.vis.global_.offwidth, m.vis.global_.offheight = max(m.vis.global_.offwidth, w), max(m.vis.global_.offheight, h)
+    return m
+
+
+def _add_camera(tool):
+    """D435 beside the flange disc, lens towards the board (visual only: it does not collide)."""
+    x, y, z = C.CAMERA_POS
+    dark = [0.15, 0.15, 0.17, 1]
+    cam = tool.add_body(name="camera", pos=[x, y, z - 0.0125])          # body centre; the lens face is at z
+    cam.add_geom(name="camera_body", type=mujoco.mjtGeom.mjGEOM_BOX, size=[0.0125, 0.045, 0.0125],
+                 rgba=dark, mass=C.CAMERA_MASS, **_VISUAL)
+    cam.add_geom(name="camera_lens", type=_CYL, fromto=[0, 0, 0.0125, 0, 0, 0.0135], size=[0.006, 0, 0],
+                 rgba=[0.05, 0.05, 0.08, 1], mass=0, density=0, **_VISUAL)
+    tool.add_geom(name="camera_bracket", type=mujoco.mjtGeom.mjGEOM_BOX,                # flange disc -> camera
+                  pos=[(C.DISC_DIAMETER / 2 + x - 0.0125) / 2, y, 0.002],
+                  size=[(x - 0.0125 - C.DISC_DIAMETER / 2) / 2 + 0.002, 0.012, 0.002],
+                  rgba=[0.55, 0.55, 0.58, 1], mass=0, density=0, **_VISUAL)
+    # MuJoCo cameras look along their -z with y up: the optical frame turned 180 deg about x
+    tool.add_camera(name="flange_cam", pos=[x, y, z], quat=[0, 1, 0, 0], fovy=C.CAMERA_FOVY)
+    tool.add_site(name="camera_optical", pos=[x, y, z], size=[0.003, 0, 0], group=4)
+
+
+def camera_intrinsics(m, cam="flange_cam"):
+    """3x3 K of a MuJoCo camera at C.CAMERA_RES (pinhole, no distortion)."""
+    w, h = C.CAMERA_RES
+    f = (h / 2) / np.tan(np.radians(m.cam(cam).fovy[0]) / 2)
+    return np.array([[f, 0, w / 2], [0, f, h / 2], [0, 0, 1]])
 
 
 def _add_board(spec, board, hole=None):
@@ -159,7 +191,7 @@ def _add_hole_plate(spec, board, hole):
     quat = np.zeros(4)
     mujoco.mju_mat2Quat(quat, R.flatten())
     t, f, r0 = hole.thickness, hole.fillet, hole.diameter / 2
-    orange = [0.95, 0.6, 0.2, 0.5]                        # see-through, so the tool shows inside the hole
+    grey = list(C.STAND_RGBA)                             # see-through, so the tool shows inside the hole
 
     # Visual: the CAD stand, placed so its hole centre is c
     Rs = R @ np.array([[1, 0, 0], [0, 0, -1], [0, 1, 0]])  # STL axes (y up) -> base
@@ -167,7 +199,7 @@ def _add_hole_plate(spec, board, hole):
     mujoco.mju_mat2Quat(qs, Rs.flatten())
     spec.add_mesh(name="stand", file=str(C.STAND_STL), scale=[0.001] * 3)
     world.add_geom(name="stand_mesh", type=mujoco.mjtGeom.mjGEOM_MESH, meshname="stand", quat=qs,
-                   pos=hole.centre - Rs @ np.array(C.STAND_STL_HOLE), rgba=orange, contype=0, conaffinity=0)
+                   pos=hole.centre - Rs @ np.array(C.STAND_STL_HOLE), rgba=grey, contype=0, conaffinity=0)
 
     # Plate wedges: profile (r, z) of the plate's cross-section: bottom face, outer edge, top face, then the R5 arc
     # down to the narrowest section. It is convex, so each wedge is too.
@@ -181,7 +213,7 @@ def _add_hole_plate(spec, board, hole):
         vert = [(r * k * np.cos(b), r * k * np.sin(b), z) for r, z in prof for b in a]
         spec.add_mesh(name=f"plate{i}", uservert=np.ravel(vert).tolist())
         world.add_geom(name=f"plate{i}", type=mujoco.mjtGeom.mjGEOM_MESH, meshname=f"plate{i}", pos=hole.centre,
-                       quat=quat, rgba=orange, group=3, friction=[0.3, 0.005, 0.0001])
+                       quat=quat, rgba=grey, group=3, friction=[0.3, 0.005, 0.0001])
 
     # Lobes and legs: CAD surface points outside the round plate, in pieces 8 mm high and 20 deg wide
     P = _stand_points()
@@ -196,7 +228,7 @@ def _add_hole_plate(spec, board, hole):
             continue
         spec.add_mesh(name=f"stand{j}", uservert=Q.ravel().tolist())
         world.add_geom(name=f"stand{j}", type=mujoco.mjtGeom.mjGEOM_MESH, meshname=f"stand{j}", pos=hole.centre,
-                       quat=quat, rgba=orange, group=3)
+                       quat=quat, rgba=grey, group=3)
 
     _add_ring(spec, "rim", r0 + f, r0 + f + 0.002, t + 0.0003, hole.centre, quat, [0.85, 0.05, 0.05, 1])
     world.add_site(name="hole", pos=hole.centre, quat=quat, size=[0.002, 0, 0], rgba=[1, 0, 0, 1], group=4)

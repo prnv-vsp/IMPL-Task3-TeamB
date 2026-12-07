@@ -16,7 +16,38 @@ python view.py --tip-from-flange 0.34   # other pen length: flange face -> tip (
 python view.py --no-hole    # without the plate: ENTER puts the pen tip on the board <-> 6 cm above it
 python draw.py              # draws ../rcmdraw/svg/robot-face.svg through the hole, live (ink on the board)
 python draw.py --headless --svg ../rcmdraw/svg/impl-heart.svg   # no window: report + out/<name>_top.png, _3d.png, .mp4
+python photo_circle.py      # tip 10 cm above the hole, photo with the flange camera, insert, draw a 100 mm circle
+python photo_circle.py --headless   # no window: out/photo_circle_photo.png, _3d.png, _top.png, .mp4 + report
+python vision_circle.py     # start 20 cm off the hole, find it with the camera, correct the calibration, insert, circle
+python vision_circle.py --headless [--no-vision]   # no window: annotated photos, _3d.png, .mp4 + accuracy report
 ```
+
+## Finding the hole with the camera (`vision_circle.py`, `vision.py`)
+
+The robot is given a hole calibration that is off by `--hole-error` (default 1.5, −1.0, 1.0 mm: 1.8 mm sideways,
+more than the 1 mm per side of the tube), the sim's true hole stays where `calib/hole.yaml` says. The pen starts
+20 cm from the believed hole (`--start`, default 14 cm towards +y and 14 cm up), pointing at it. The flange camera
+takes a photo; `vision.py` finds the hole's rim (the red ring) in it, cuts each rim pixel's ray with the plate's top
+plane and fits a circle there (in the plane, so the perspective does not bias the centre). The arm moves upright
+above that estimate and takes another photo: two views from different directions also give the plate's height
+(triangulation), which a single view cannot. More photos until the estimate moves less than 0.05 mm. Then the app's
+plan runs with the hole at the estimate. The report compares each estimate with the true hole and gives the stand
+contacts during insertion and drawing; `--no-vision` runs the same with the calibration as it is.
+Limits: the camera pose comes from the arm's joints and `CAMERA_POS`, so a hand-eye calibration error goes straight
+into the estimate (the sim's camera is exactly where the model says). On the real plate the rim has to be segmented
+from the plate's edge instead of a red ring.
+
+## Photo, then a circle (`photo_circle.py`)
+
+The pen starts upright with its tip 10 cm (`--above`) straight above the hole centre c. The arm holds still, then
+the flange camera takes a photo (`out/photo_circle_photo.png`); the board's 4 ArUco markers are found in it with the
+app's own detector (`rcmdraw.calibration.marker_centres_camera`) and placed in the base frame with the camera pose.
+Then the app's plan runs from that pose (`rcm_strokes_plan`: down to the plate, insert, the circle around the point
+below the hole, pull out), tracked by `draw.py`'s torque controller with its monitors. The viewer shows the photo in
+its top-right corner; key `]` looks through the flange camera live (`[` or Esc back). It runs in real time by
+default (`--speed`; the viewer's own rendering limits it to about x1.5 on a 4-core laptop). The `--headless` video
+has the live camera image in its corner. The camera does not collide, so the report gives its closest distance to
+the stand instead.
 
 ## Drawing through the hole (`draw.py`)
 
@@ -53,6 +84,9 @@ the clearance to the plate (and any contact with it).
 | `hole.py` | Hole from `calib/hole.yaml`; `rcm_pose(...)`: tip pose with the pen axis through the hole centre (docs/PLAN.md) |
 | `view.py` | Viewer (kinematic: the arm is posed by IK, no physics) |
 | `draw.py` | Draws an SVG through the hole in the physics sim (the app's plan, torque control, ink, contact monitors) |
+| `photo_circle.py` | Tip 10 cm above the hole, photo with the flange camera (markers checked), insert, draw a circle |
+| `vision_circle.py` | Start 20 cm off the hole, find the hole with the camera, correct a wrong calibration, insert, draw a circle |
+| `vision.py` | Hole rim in an image -> hole centre in the base frame (circle fit in the plate plane, several views) |
 | `test_model.py` | Builds the model, checks tool length, reach through the hole (joint limits, clearance against the app's funnel formula, flange height), hole-edge contact and that physics steps |
 | `calib/board.yaml` | Board pose in the robot base frame |
 | `calib/hole.yaml` | Hole centre c and plate normal in the robot base frame (format of `hole_calibration/README.md`) |
@@ -91,6 +125,8 @@ with 0.1 mm left; `draw_circle.max_mm: 200` in the setup cannot be drawn with th
 | `hole` | site | hole centre c (the RCM point); its z axis is the plate normal |
 | `plate*`, `stand*` | geom | hole plate (convex wedges with the funnel profile) and lobes/legs (convex pieces of the CAD): they collide, hidden. `stand_mesh` (the CAD) and `rim` (red ring on the hole) are what you see |
 | `tool`, `pen` | body | children of `fr3_link7`; `tool` is at the flange face |
+| `flange_cam` | camera | D435 colour camera beside the flange disc, looking along the pen: 1280 x 720, 42.5° vertical field of view (`CAMERA_*` in `config.py`). Render it with `mujoco.Renderer(m, 720, 1280)` and `update_scene(d, camera="flange_cam")`; `camera_intrinsics(m)` gives K |
+| `camera_optical` | site | its optical frame (z viewing direction, x right, y down), the frame of the app's `T_flange_camera`. `camera_body`, `camera_lens`, `camera_bracket` are visual geoms |
 | `qpos[:7]`, `qvel[:7]`, `ctrl[:7]` | | arm joints, joint velocities, joint torques |
 
 **Board** (`calib/board.yaml`, robot base frame, m). It is flat with its top face 1 cm below the robot base,
@@ -115,7 +151,8 @@ at least 0.17 mm clearance for the tube, and the flange disc ≥ 91 mm from the 
 
 ## What is not in it (yet)
 - `view.py` poses the arm with IK; `draw.py` has the physics and the controller. Neither is the app's runner yet.
-- No camera.
+- The camera mount is a guess (`CAMERA_POS`, MEASURE): set it from the hand-eye calibration once there is one
+  (`rcm_setup.yaml` `camera.T_flange_camera`). The camera is visual only: it does not collide.
 - The masses and the pen diameter are estimates (MEASURE in `config.py`).
 - No insertion move: the viewer starts with the tube already through the hole (the pen and the Ø 19 tube do pass
   the Ø 21 hole from above, with 1 mm per side).
@@ -123,4 +160,4 @@ at least 0.17 mm clearance for the tube, and the flange disc ≥ 91 mm from the 
 ## Still to add (from the plan)
 
 - A pylibfranka-like interface (as in the erasing assignment), so the app's code runs on the simulator and on the FR3.
-- The camera on the flange.
+- The flange camera as the app's simulated camera (it now exists in the model: `flange_cam`).
