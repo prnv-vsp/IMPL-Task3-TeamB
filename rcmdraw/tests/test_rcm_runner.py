@@ -267,12 +267,24 @@ class ControlModeTests(unittest.TestCase):
         line = [Stroke(points=[(150, 150), (180, 150)])]
         jerks = []
         for mj in (False, True):
-            board, hole, geom, T0, plan, rs = setup(strokes=line, rs=RcmSettings(speed=0.03, min_jerk_lines=mj))
+            board, hole, geom, T0, plan, rs = setup(strokes=line, rs=RcmSettings(speed=0.03, min_jerk_strokes=mj))
             ts = np.arange(0, plan.duration, 0.001)
             P = np.array([plan(t)[0] for t in ts])
             jerks.append(np.abs(np.diff(P, 3, axis=0)).max() / 0.001 ** 3)
         self.assertGreater(jerks[0], 100)          # constant-acceleration ramps: acceleration steps
         self.assertLess(jerks[1], 10)              # minimum jerk: smooth
+
+    def test_min_jerk_circle_is_smooth(self):
+        th = np.linspace(0, 2 * np.pi, 6284)
+        circle = [Stroke(points=[(150 + 10 * np.cos(a), 150 + 10 * np.sin(a)) for a in th])]
+        board, hole, geom, T0, plan, rs = setup(strokes=circle, rs=RcmSettings(speed=0.03, min_jerk_strokes=True))
+        ts = np.arange(0, plan.duration, 0.001)
+        P = np.array([plan(t)[0] for t in ts])
+        self.assertLess(np.linalg.norm(np.diff(P, 3, axis=0), axis=1).max() / 0.001 ** 3, 50)
+        on = np.array([k >= 0 for k in map(plan.stroke_at, ts)])
+        r = np.hypot(P[on, 0] - 0.15, P[on, 1] - 0.15)
+        down = P[on, 2] < 1e-4                                   # on the board: the circle, 10 mm round the centre
+        self.assertLess(np.abs(r[down] - 0.010).max(), 5e-5)    # 0.3 mm press along the 2.6° tilted pen
 
     def test_unknown_control_is_refused(self):
         board, hole, geom, T0, plan, rs = setup()

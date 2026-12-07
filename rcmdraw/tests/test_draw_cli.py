@@ -38,3 +38,10 @@ def test_line_plan(tmp_path, capsys):
                           "--plan-only"]) == 0
     out = capsys.readouterr().out
     assert "a 30 mm line at 90 deg from below the hole" in out and "plan OK" in out
+
+
+def test_circle_plan(tmp_path, capsys):
+    assert draw_cli.main(["172.16.0.2", "--board", str(BOARD), "--hole", _hole(tmp_path, height_mm=220.0),
+                          "--pen-length", "350", "--circle", "10", "--control", "position", "--plan-only"]) == 0
+    out = capsys.readouterr().out
+    assert "a circle of radius 10 mm around the point below the hole" in out and "plan OK" in out
