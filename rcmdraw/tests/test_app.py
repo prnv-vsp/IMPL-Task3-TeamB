@@ -82,6 +82,16 @@ class AppTests(unittest.TestCase):
             self.assertEqual([e.value for e in at.error], [], f.name)
             self.assertIn("Strokes", self.metrics(at), f.name)
 
+    def test_dry_run_gap(self):
+        at = self.run_app()
+        self.assertEqual([n for n in at.number_input if n.key == "dry_gap_mm"], [])   # only with the dry run on
+        at.toggle(key="dry_run").set_value(True).run()
+        gap = at.number_input(key="dry_gap_mm")
+        self.assertEqual(gap.value, 20.0)
+        gap.set_value(5.0).run()
+        self.assertEqual([e.value for e in at.exception], [])
+        self.assertEqual(at.session_state["dry_gap_mm"], 5.0)
+
     def test_simulate_and_stop(self):
         at = self.run_app()
         self.button(at, "Simulate").click().run()
