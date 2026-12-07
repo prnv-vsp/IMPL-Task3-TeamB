@@ -1,7 +1,8 @@
 """The hole in the plate: centre c (the remote centre of motion) and the plate normal.
 
-calib/hole.yaml uses the format proposed in hole_calibration/README.md:
-centre_base_m (middle of the plate thickness), plate_normal_base (unit, up).
+calib/hole.yaml uses the format of hole_calibration/README.md: centre_base_m, plate_normal_base (unit, up).
+The hole is a funnel (CAD): narrowest (diameter) at the plate's bottom face, rounded with radius `fillet` up to the
+top face. c is the centre of the narrowest section, so the plate spans 0 .. thickness above c.
 """
 from pathlib import Path
 
@@ -12,11 +13,11 @@ import config as C
 
 
 class Hole:
-    def __init__(self, centre, normal, diameter=C.HOLE_DIAMETER, thickness=C.PLATE_THICKNESS):
+    def __init__(self, centre, normal, diameter=C.HOLE_DIAMETER, thickness=C.PLATE_THICKNESS, fillet=C.HOLE_FILLET):
         self.centre = np.asarray(centre, float)
         n = np.asarray(normal, float)
         self.normal = n / np.linalg.norm(n)
-        self.diameter, self.thickness = diameter, thickness
+        self.diameter, self.thickness, self.fillet = diameter, thickness, fillet
 
     @staticmethod
     def load(path):
@@ -27,10 +28,6 @@ class Hole:
         """Distance of the line through p along z (the pen axis) from the hole centre."""
         r = self.centre - np.asarray(p, float)
         return float(np.linalg.norm(r - (r @ z) * z))
-
-    def room(self, tilt, shaft_diameter):
-        """Gap left in the hole for a shaft at this tilt (rad) from the plate normal: < 0 means it jams."""
-        return self.diameter * np.cos(tilt) - self.thickness * np.sin(tilt) - shaft_diameter
 
 
 def rot_min(a, b):

@@ -1,14 +1,17 @@
-"""MuJoCo model: FR3 (torque motors) + rod on the flange + pen on the rod + whiteboard + hole plate.
+"""MuJoCo model: FR3 (torque motors) + the CAD tool (flange disc, tube, pen) + whiteboard + the CAD hole plate.
 
 Names to use from code:
   site "tcp"        pen tip (the controlled point); its z axis points along the pen, out of the tip
   geom "pen_tip"    contact sphere at the tip
-  geom "board"      the board box (top face = drawing plane);  geom "rod", "pen_mesh"
-  geom "pen_holder", "pen_shaft"  pen collision cylinders (the mesh is visual only)
-  geom "plate0".."plate47", "leg0".."leg2"  hole plate and its legs (collide); hole_geoms(m) lists them
+  geom "board"      the board box (top face = drawing plane)
+  geom "tool_disc", "tube", "pen"  tool collision shapes;  "tool_mesh" is the CAD tool (visual only)
+  geom "plate*", "stand*"  hole plate (funnel wedges) and lobes/legs (convex pieces of the CAD): they collide;
+                    hole_geoms(m) lists them. "stand_mesh" is the CAD stand (visual only)
   site "hole"       hole centre c (the RCM point), plate normal = its z axis
   qpos[:7], ctrl[:7]  arm joints / joint torques
 """
+import struct
+
 import mujoco
 import numpy as np
 
@@ -18,11 +21,11 @@ from hole import Hole, rot_min
 
 _VISUAL = dict(contype=0, conaffinity=0, group=2)
 _CONTACT = dict(friction=[0.3, 0.005, 0.0001], solref=[0.02, 1.5], priority=1)
+_CYL = mujoco.mjtGeom.mjGEOM_CYLINDER
 
 
-def build_model(board: Board, hole: Hole | None = None, rod_length=C.ROD_LENGTH,
-                rod_diameter=C.ROD_DIAMETER) -> mujoco.MjModel:
-    """hole=None: no plate (the TASK3 setup without the hole)."""
+def build_model(board: Board, hole: Hole | None = None, tip_from_flange=C.TIP_FROM_FLANGE) -> mujoco.MjModel:
+    """hole=None: no plate. tip_from_flange: flange face -> pen tip (the pen sticks out of the tube)."""
     spec = mujoco.MjSpec.from_file(str(C.FR3_XML))
     spec.option.timestep = C.DT
     for act, tmax in zip(spec.actuators, C.TAU_MAX):      # Menagerie's position servos -> torque motors
@@ -37,21 +40,25 @@ def build_model(board: Board, hole: Hole | None = None, rod_length=C.ROD_LENGTH,
     if hole is not None:
         _add_hole_plate(spec, board, hole)
 
-    # Rod along the flange z axis, then the pen: cap face against the rod's end, tip away from it
-    rod = spec.body("fr3_link7").add_body(name="rod", pos=[0, 0, C.FLANGE_FROM_LINK7])
-    rod.add_geom(name="rod", type=mujoco.mjtGeom.mjGEOM_CYLINDER, fromto=[0, 0, 0, 0, 0, rod_length],
-                 size=[rod_diameter / 2, 0, 0], rgba=[0.75, 0.75, 0.78, 1], mass=C.ROD_MASS)
-    pen = rod.add_body(name="pen", pos=[0, 0, rod_length])
-    spec.add_mesh(name="pen", file=str(C.PEN_STL), scale=[0.001] * 3)
-    pen.add_geom(name="pen_mesh", type=mujoco.mjtGeom.mjGEOM_MESH, meshname="pen",
-                 pos=[0, 0, C.PEN_CAP_TOP_IN_STL], quat=[0, 1, 0, 0],   # STL flipped: tip along +z
-                 rgba=[0.1, 0.3, 0.9, 1], mass=C.PEN_MASS, **_VISUAL)
-    for name, (z0, z1, dia) in (("pen_holder", C.PEN_HOLDER), ("pen_shaft", C.PEN_SHAFT)):
-        pen.add_geom(name=name, type=mujoco.mjtGeom.mjGEOM_CYLINDER, fromto=[0, 0, z0, 0, 0, z1],
-                     size=[dia / 2, 0, 0], rgba=[0.1, 0.3, 0.9, 0.3], mass=0, density=0, group=3)
-    pen.add_geom(name="pen_tip", type=mujoco.mjtGeom.mjGEOM_SPHERE, pos=[0, 0, C.PEN_LENGTH - C.PEN_TIP_RADIUS],
-                 size=[C.PEN_TIP_RADIUS, 0, 0], rgba=[0.1, 0.4, 0.9, 0.6], mass=0, group=3, **_CONTACT)
-    pen.add_site(name="tcp", pos=[0, 0, C.PEN_LENGTH], size=[0.004, 0, 0])
+    # Tool along the flange z axis (body origin = flange face): CAD mesh to look at, simple shapes to collide
+    tool = spec.body("fr3_link7").add_body(name="tool", pos=[0, 0, C.FLANGE_FROM_LINK7])
+    spec.add_mesh(name="tool", file=str(C.TOOL_STL), scale=[0.001] * 3)
+    tool.add_geom(name="tool_mesh", type=mujoco.mjtGeom.mjGEOM_MESH, meshname="tool",
+                  pos=[-C.TOOL_STL_AXIS_XY[0], -C.TOOL_STL_AXIS_XY[1], -C.TOOL_STL_FLANGE_Z],
+                  rgba=[0.75, 0.75, 0.78, 1], mass=C.TOOL_MASS, **_VISUAL)
+    tool.add_geom(name="tool_disc", type=_CYL, fromto=[0, 0, 0, 0, 0, C.DISC_LENGTH],
+                  size=[C.DISC_DIAMETER / 2, 0, 0], mass=0, density=0, group=3)
+    tool.add_geom(name="tube", type=_CYL, fromto=[0, 0, C.DISC_LENGTH, 0, 0, C.TUBE_END],
+                  size=[C.TUBE_DIAMETER / 2, 0, 0], mass=0, density=0, group=3)
+    pen = tool.add_body(name="pen", pos=[0, 0, C.TUBE_END])
+    out = tip_from_flange - C.TUBE_END                    # pen sticking out of the tube
+    pen.add_geom(name="pen", type=_CYL, fromto=[0, 0, 0, 0, 0, out - 0.012],
+                 size=[C.PEN_DIAMETER / 2, 0, 0], rgba=[0.1, 0.3, 0.9, 1], mass=C.PEN_MASS)
+    pen.add_geom(name="pen_cone", type=_CYL, fromto=[0, 0, out - 0.012, 0, 0, out - C.PEN_TIP_RADIUS],
+                 size=[0.0045, 0, 0], rgba=[0.1, 0.3, 0.9, 1], mass=0, density=0)
+    pen.add_geom(name="pen_tip", type=mujoco.mjtGeom.mjGEOM_SPHERE, pos=[0, 0, out - C.PEN_TIP_RADIUS],
+                 size=[C.PEN_TIP_RADIUS, 0, 0], rgba=[0.05, 0.1, 0.4, 1], mass=0, **_CONTACT)
+    pen.add_site(name="tcp", pos=[0, 0, out], size=[0.002, 0, 0])
     return spec.compile()
 
 
@@ -80,7 +87,7 @@ def _add_board(spec, board, hole=None):
 
 def _add_board_texture(spec, board, quat, extent, hole=None):
     """White textured quad on the board's top face with the 4 real ArUco markers (visual only).
-    With a hole: the drawing circles (default, max) and a cross at the point below the hole centre."""
+    With a hole: the default drawing circle and a cross at the point below the hole centre."""
     import cv2
     u0, u1, v0, v1 = extent
     ppm = C.BOARD_TEX_PX_PER_MM * 1000.0
@@ -94,8 +101,7 @@ def _add_board_texture(spec, board, quat, extent, hole=None):
     if hole is not None:
         u, v = board.to_board(_below(board, hole))[:2]
         ctr = (round((u - u0) * ppm), round((v1 - v) * ppm))
-        for dia, colour in ((C.DRAW_CIRCLE_DEFAULT, (150, 190, 230)), (C.DRAW_CIRCLE_MAX, (230, 160, 150))):
-            cv2.circle(img, ctr, round(dia / 2 * ppm), colour, 2, cv2.LINE_AA)
+        cv2.circle(img, ctr, round(C.DRAW_CIRCLE_DEFAULT / 2 * ppm), (150, 190, 230), 2, cv2.LINE_AA)
         cv2.drawMarker(img, ctr, (200, 60, 60), cv2.MARKER_CROSS, round(0.02 * ppm), 2)
     h, w = img.shape[:2]
     spec.add_texture(name="board_tex", type=mujoco.mjtTexture.mjTEXTURE_2D,
@@ -115,53 +121,93 @@ def _below(board, hole):
     return hole.centre - board.height(hole.centre) / (hole.normal @ board.normal) * hole.normal
 
 
+def _plate_frame(board, hole):
+    """Rotation of the plate frame (origin c, z = plate normal, x along the board's x)."""
+    return rot_min(board.normal, hole.normal) @ board.R
+
+
+def _stl_triangles(path):
+    """Binary STL -> (n, 3, 3) float array, file units."""
+    data = path.read_bytes()
+    n = struct.unpack("<I", data[80:84])[0]
+    rec = np.dtype([("n", "<3f4"), ("v", "<9f4"), ("a", "<u2")])
+    return np.frombuffer(data[84:84 + 50 * n], dtype=rec)["v"].reshape(-1, 3, 3).astype(float)
+
+
+def _stand_points(step=0.002):
+    """Points on the CAD stand's surface, every ~step, in the plate frame (m)."""
+    tri = _stl_triangles(C.STAND_STL) / 1000.0
+    cx, cy, cz = C.STAND_STL_HOLE
+    tri = np.stack([tri[..., 0] - cx, -(tri[..., 2] - cz), tri[..., 1] - cy], -1)   # STL y up -> plate z
+    pts = [tri.reshape(-1, 3)]
+    for t in tri:                                         # fill large triangles so thin slices are not empty
+        k = int(max(np.linalg.norm(t[1] - t[0]), np.linalg.norm(t[2] - t[0])) / step)
+        if k > 1:
+            a, b = np.meshgrid(np.linspace(0, 1, k + 1), np.linspace(0, 1, k + 1))
+            m = a + b <= 1
+            pts.append(t[0] + a[m, None] * (t[1] - t[0]) + b[m, None] * (t[2] - t[0]))
+    return np.vstack(pts)
+
+
 def _add_hole_plate(spec, board, hole):
-    """Round plate with the hole, as convex wedges around c, a red rim on the hole, 3 slanted legs."""
+    """The CAD stand: mesh to look at. To collide: the plate around the hole as convex wedges with the funnel profile
+    (exact hole), the lobes and legs as small convex pieces of the CAD surface. A red ring marks the hole."""
     world = spec.worldbody
-    R = rot_min(board.normal, hole.normal) @ board.R        # plate frame: origin c, z = plate normal
+    R = _plate_frame(board, hole)
     quat = np.zeros(4)
     mujoco.mju_mat2Quat(quat, R.flatten())
-    n, t = C.PLATE_SEGMENTS, hole.thickness
-    k = 1 / np.cos(np.pi / n)                               # wedge corners: apothem r -> corner radius r * k
+    t, f, r0 = hole.thickness, hole.fillet, hole.diameter / 2
+    orange = [0.95, 0.6, 0.2, 0.5]                        # see-through, so the tool shows inside the hole
 
-    def ring(name, r0, r1, z0, z1, rgba, **kw):
-        for i in range(n):
-            a = 2 * np.pi * np.array([i - 0.5, i + 0.5]) / n
-            xy = [(r * k * np.cos(b), r * k * np.sin(b)) for r in (r0, r1) for b in a]
-            mesh = spec.add_mesh(name=f"{name}{i}", uservert=[c for x, y in xy for z in (z0, z1) for c in (x, y, z)])
-            mesh.inertia = mujoco.mjtMeshInertia.mjMESH_INERTIA_SHELL
-            world.add_geom(name=f"{name}{i}", type=mujoco.mjtGeom.mjGEOM_MESH, meshname=f"{name}{i}",
-                           pos=hole.centre, quat=quat, rgba=rgba, **kw)
+    # Visual: the CAD stand, placed so its hole centre is c
+    Rs = R @ np.array([[1, 0, 0], [0, 0, -1], [0, 1, 0]])  # STL axes (y up) -> base
+    qs = np.zeros(4)
+    mujoco.mju_mat2Quat(qs, Rs.flatten())
+    spec.add_mesh(name="stand", file=str(C.STAND_STL), scale=[0.001] * 3)
+    world.add_geom(name="stand_mesh", type=mujoco.mjtGeom.mjGEOM_MESH, meshname="stand", quat=qs,
+                   pos=hole.centre - Rs @ np.array(C.STAND_STL_HOLE), rgba=orange, contype=0, conaffinity=0)
 
-    r_hole = hole.diameter / 2
-    orange = [0.95, 0.6, 0.2, 0.45]                      # see-through, so the pen shows inside the hole
-    ring("plate", r_hole, C.PLATE_RADIUS, -t / 2, t / 2, orange, group=3, friction=[0.3, 0.005, 0.0001])
-    _add_annulus(spec, "plate_visual", r_hole, C.PLATE_RADIUS, t, hole.centre, quat, orange)
-    ring("rim", r_hole, r_hole + 0.0025, t / 2, t / 2 + 0.0004, [0.85, 0.05, 0.05, 1], contype=0, conaffinity=0)
+    # Plate wedges: profile (r, z) of the plate's cross-section: bottom face, outer edge, top face, then the R5 arc
+    # down to the narrowest section. It is convex, so each wedge is too.
+    arc = [(r0 + f + f * np.cos(a), f * np.sin(a)) for a in np.linspace(np.pi / 2, np.pi, 17)]
+    arc = [(r, min(z, t)) for r, z in arc] if f > 0 else [(r0, t), (r0, 0)]
+    prof = [(r0, 0.0), (C.PLATE_CORE_RADIUS, 0.0), (C.PLATE_CORE_RADIUS, t)] + arc
+    n = C.PLATE_SEGMENTS
+    k = 1 / np.cos(np.pi / n)                             # wedge sides at apothem r: the hole is no smaller
+    for i in range(n):
+        a = 2 * np.pi * np.array([i - 0.5, i + 0.5]) / n
+        vert = [(r * k * np.cos(b), r * k * np.sin(b), z) for r, z in prof for b in a]
+        spec.add_mesh(name=f"plate{i}", uservert=np.ravel(vert).tolist())
+        world.add_geom(name=f"plate{i}", type=mujoco.mjtGeom.mjGEOM_MESH, meshname=f"plate{i}", pos=hole.centre,
+                       quat=quat, rgba=orange, group=3, friction=[0.3, 0.005, 0.0001])
+
+    # Lobes and legs: CAD surface points outside the round plate, in pieces 8 mm high and 20 deg wide
+    P = _stand_points()
+    r, z = np.hypot(P[:, 0], P[:, 1]), P[:, 2]
+    keep = (z < -1e-4) | (r > C.PLATE_CORE_RADIUS - 1e-4)
+    P, z = P[keep], z[keep]
+    zk = np.floor(z / 0.008).astype(int)
+    ak = np.floor(np.degrees(np.arctan2(P[:, 1], P[:, 0])) / 20).astype(int)
+    for j, key in enumerate(sorted(set(zip(zk, ak)))):
+        Q = P[(zk == key[0]) & (ak == key[1])]
+        if len(Q) < 4 or np.linalg.matrix_rank(Q - Q.mean(0), tol=1e-5) < 3:
+            continue
+        spec.add_mesh(name=f"stand{j}", uservert=Q.ravel().tolist())
+        world.add_geom(name=f"stand{j}", type=mujoco.mjtGeom.mjGEOM_MESH, meshname=f"stand{j}", pos=hole.centre,
+                       quat=quat, rgba=orange, group=3)
+
+    _add_ring(spec, "rim", r0 + f, r0 + f + 0.002, t + 0.0003, hole.centre, quat, [0.85, 0.05, 0.05, 1])
     world.add_site(name="hole", pos=hole.centre, quat=quat, size=[0.002, 0, 0], rgba=[1, 0, 0, 1], group=4)
 
-    below = _below(board, hole)
-    for i in range(C.LEG_COUNT):
-        a = np.deg2rad(C.LEG_ANGLE0) + 2 * np.pi * i / C.LEG_COUNT
-        top = hole.centre + R @ [(C.PLATE_RADIUS - 0.008) * np.cos(a), (C.PLATE_RADIUS - 0.008) * np.sin(a),
-                                 -t / 2 - C.LEG_DIAMETER / 2]   # capsule end just under the plate
-        foot = below + board.R @ [C.LEG_FOOT_RADIUS * np.cos(a), C.LEG_FOOT_RADIUS * np.sin(a), 0]
-        foot += C.LEG_DIAMETER / 2 * board.normal               # capsule end rests on the board
-        world.add_geom(name=f"leg{i}", type=mujoco.mjtGeom.mjGEOM_CAPSULE, fromto=[*top, *foot],
-                       size=[C.LEG_DIAMETER / 2, 0, 0], rgba=[0.95, 0.6, 0.2, 1])
 
-
-def _add_annulus(spec, name, r0, r1, t, pos, quat, rgba, n=96):
-    """Smooth flat ring (visual only; its own shape is drawn, not the convex hull)."""
+def _add_ring(spec, name, r0, r1, z, pos, quat, rgba, n=96):
+    """Flat ring at height z of the plate frame (visual only)."""
     a = 2 * np.pi * np.arange(n) / n
-    vert = [(r * np.cos(b), r * np.sin(b), z) for b in a for r in (r0, r1) for z in (-t / 2, t / 2)]
+    vert = [(r * np.cos(b), r * np.sin(b), z) for b in a for r in (r0, r1)]
     face = []
-    for i in range(n):                                    # vertex 4i + (0 in-bot, 1 in-top, 2 out-bot, 3 out-top)
-        I, J = 4 * i, 4 * ((i + 1) % n)
-        face += [(I + 1, I + 3, J + 3), (I + 1, J + 3, J + 1),        # top
-                 (I + 0, J + 0, J + 2), (I + 0, J + 2, I + 2),        # bottom
-                 (I + 2, J + 2, J + 3), (I + 2, J + 3, I + 3),        # outer wall
-                 (I + 0, I + 1, J + 1), (I + 0, J + 1, J + 0)]        # hole wall
+    for i in range(n):
+        I, J = 2 * i, 2 * ((i + 1) % n)
+        face += [(I, I + 1, J + 1), (I, J + 1, J)]
     mesh = spec.add_mesh(name=name, uservert=np.ravel(vert).tolist(), userface=np.ravel(face).tolist())
     mesh.inertia = mujoco.mjtMeshInertia.mjMESH_INERTIA_SHELL
     spec.worldbody.add_geom(name=name, type=mujoco.mjtGeom.mjGEOM_MESH, meshname=name, pos=pos, quat=quat,
@@ -170,7 +216,7 @@ def _add_annulus(spec, name, r0, r1, t, pos, quat, rgba, n=96):
 
 def hole_geoms(m):
     """Geom ids of the plate and its legs (the colliding ones, not the visual ring)."""
-    return [i for i in range(m.ngeom) if (m.geom(i).name or "").startswith(("plate", "leg")) and m.geom_contype[i]]
+    return [i for i in range(m.ngeom) if (m.geom(i).name or "").startswith(("plate", "stand")) and m.geom_contype[i]]
 
 
 def hole_contacts(m, d):

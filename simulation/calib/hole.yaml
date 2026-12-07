@@ -1,6 +1,7 @@
 # Sim hole: centre 220 mm above the board centre (rcmdraw/config/rcm_setup.yaml), plate parallel to the board.
-# Format as proposed in hole_calibration/README.md; a real hole_calibration.yaml can replace this file.
-centre_base_m: [0.375, -0.40, 0.21]   # hole centre c, middle of the plate thickness, robot base frame
+# c is the centre of the narrowest section of the funnel (the plate's bottom face).
+# Format of hole_calibration/README.md; a real hole_calibration.yaml can replace this file.
+centre_base_m: [0.375, -0.40, 0.21]   # hole centre c, robot base frame
 plate_normal_base: [0.0, 0.0, 1.0]    # unit vector, up
 uncertainty_mm: 0.0
 source: "sim: nominal, board centre + 220 mm"
