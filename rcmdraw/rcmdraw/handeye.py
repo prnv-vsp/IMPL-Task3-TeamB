@@ -314,16 +314,27 @@ def solve(views: list[View], method: str = "best") -> Result:
     return Result(X, spread, float(max(ang)), [float(x) for x in d], rr, name, warnings)
 
 
+def _plain(x):
+    """numpy scalars / arrays (e.g. joint angles from the robot state) -> plain Python, which yaml.safe_dump writes."""
+    if isinstance(x, dict):
+        return {k: _plain(v) for k, v in x.items()}
+    if isinstance(x, (list, tuple, np.ndarray)):
+        return [_plain(v) for v in x]
+    if isinstance(x, np.generic):
+        return x.item()
+    return x
+
+
 def save(result: Result, views: list[View], setup: dict, record: Path, target=None) -> None:
     """T_flange_camera into the setup (saved by the caller) and all views into `record` (for checking later)."""
     setup.setdefault("camera", {})["T_flange_camera"] = [[float(v) for v in row] for row in result.T_flange_camera]
     setup["camera"]["hand_eye"] = {"stamp": time.strftime("%Y-%m-%d %H:%M:%S"), "views": len(views),
-                                   "spread_mm": round(result.spread_mm, 2), "method": result.method}
-    record.write_text(yaml.safe_dump({
+                                   "spread_mm": round(float(result.spread_mm), 2), "method": result.method}
+    record.write_text(yaml.safe_dump(_plain({
         "T_flange_camera": setup["camera"]["T_flange_camera"],
         "method": result.method, "spread_mm": result.spread_mm, "spread_deg": result.spread_deg,
         "rotation_range_deg": result.rotation_range_deg, "stamp": setup["camera"]["hand_eye"]["stamp"],
         "target": target.as_dict() if isinstance(target, Charuco) else "board markers",
         "views": [{"T_base_flange": v.T_base_flange.tolist(), "T_cam_target": v.T_cam_target.tolist(),
                    "markers": list(v.markers), "reproj_px": v.reproj_px, "q": v.q} for v in views],
-    }, sort_keys=False))
+    }), sort_keys=False))
