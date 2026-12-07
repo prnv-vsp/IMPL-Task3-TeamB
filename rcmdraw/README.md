@@ -30,6 +30,15 @@ detection, tool station and gripper.
 ## Start the UI
 
 ```bash
+./start_rcmdraw.sh      # first start: creates .venv, installs requirements (+ optional camera, mujoco, pylibfranka)
+./stop_rcmdraw.sh
+```
+
+The start script runs Streamlit in the background (headless: no e-mail prompt, no account needed; it only serves
+http://localhost:8501 on this computer), opens the browser and logs to `logs/streamlit.log`. Another port:
+`RCMDRAW_PORT=8502 ./start_rcmdraw.sh`. By hand:
+
+```bash
 python3 -m venv .venv && .venv/bin/pip install -r requirements.txt     # once
 .venv/bin/streamlit run app/streamlit_app.py                           # opens http://localhost:8501
 ```
@@ -47,8 +56,8 @@ Without board and hole calibration the app uses a demo setup (hole 220 mm above 
 ## Try it in the MuJoCo sim
 
 ```bash
-.venv/bin/pip install -r ../simulation/requirements.txt                # once: mujoco
-.venv/bin/streamlit run app/streamlit_app.py
+.venv/bin/pip install -r ../simulation/requirements.txt                # once: mujoco (start_rcmdraw.sh does it)
+./start_rcmdraw.sh
 ```
 
 Drawing → **Simulate**: the drawing job runs on the MuJoCo sim, a viewer window opens (and stays open until you close
