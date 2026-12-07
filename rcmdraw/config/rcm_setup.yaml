@@ -28,13 +28,13 @@ camera:
   # flange -> camera optical frame (4x4, m). null: the old Franka Hand mount from the erasing assignment
   # (placeholder, wrong for the camera on the flange) until it is calibrated.
   T_flange_camera: null
-  # ChArUco board for the hand-eye calibration: the printed Calitar board, 10 rows x 7 columns, 30 mm squares, 22 mm
-  # markers (measure them on the print: printers scale), 5x5 markers (ids 0..34), first square black (not legacy).
-  # The UI saves it with the result.
+  # ChArUco board for the hand-eye calibration: the printed Calitar board, 10 rows x 7 columns, 5x5 markers
+  # (ids 0..34), first square black (not legacy). Nominal 30 / 22 mm; measured on the print (scaled by the
+  # printer): 23.6 mm squares, 17.2 mm markers. The UI saves it with the result.
   charuco:
     squares_x: 7
     squares_y: 10
-    square_mm: 30.0
-    marker_mm: 22.0
+    square_mm: 23.6
+    marker_mm: 17.2
     dictionary: DICT_5X5_100
     legacy: false

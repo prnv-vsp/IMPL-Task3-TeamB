@@ -99,11 +99,12 @@ class Charuco:
     lengths (mm, measured on the print); legacy: the pattern of OpenCV < 4.6 (boards with an even number of rows
     printed by older tools, e.g. calib.io with "legacy" ticked). Target frame: OpenCV's board frame (origin at the
     outer corner of the first square, x along the columns, y along the rows, z into the board). Defaults: the lab's
-    printed board (Calitar, 10 rows x 7 columns, 30 mm squares, 22 mm markers, 5x5 dictionary, first square black)."""
+    printed board (Calitar, 10 rows x 7 columns, 5x5 dictionary, first square black; nominal 30 / 22 mm, the print
+    measures 23.6 mm squares and 17.2 mm markers)."""
     squares_x: int = 7
     squares_y: int = 10
-    square_mm: float = 30.0
-    marker_mm: float = 22.0
+    square_mm: float = 23.6
+    marker_mm: float = 17.2
     dictionary: str = "DICT_5X5_100"
     legacy: bool = False
 

@@ -16,7 +16,7 @@ detection, tool station and gripper.
 | `rcmdraw/robot/rcm_plans.py` | Strokes -> motion plan through the hole: approach, insert upright, strokes, pull out | new |
 | `rcmdraw/robot/playback.py` | "Simulate" in the UI: plays the plan back (no robot, no physics) | new |
 | `rcmdraw/robot/process.py`, `jobs.py` | Robot jobs in their own real-time process (as in EraseBot); job "home": joint move to the home pose | EraseBot, reworked |
-| `rcmdraw/handeye.py` | Hand-eye calibration (flange -> camera) with a ChArUco board as target (Calitar print: 10 x 7 squares, 30 / 22 mm, DICT_5X5), OpenCV calibrateHandEye | new |
+| `rcmdraw/handeye.py` | Hand-eye calibration (flange -> camera) with a ChArUco board as target (Calitar print: 10 x 7 squares, 23.6 mm squares, 17.2 mm markers as printed, DICT_5X5), OpenCV calibrateHandEye | new |
 | `rcmdraw/camera.py` | The one D435, shared by the live view and the calibrations | new |
 | `rcmdraw/config.py`, `layout.py`, `preview.py` | Setup and calibration files (demo setup without them), placing the SVG in the drawing circle, board preview | new |
 | `rcmdraw/ui/` | The three modes and the shared session state | new |

@@ -51,9 +51,23 @@ def load_setup(path: Path | None = None, local: Path | None = None) -> dict:
     return d
 
 
-def save_setup(setup: dict, local: Path | None = None) -> None:
-    """Save to this PC's local file (the tracked team file keeps its comments; copy values there by hand)."""
-    Path(local or SETUP_LOCAL).write_text(yaml.safe_dump(setup, sort_keys=False))
+def save_setup(setup: dict, local: Path | None = None, team: Path | None = None) -> None:
+    """Save to this PC's local file (the tracked team file keeps its comments; copy values there by hand). Only the
+    values that differ from the team file go there (plus what was there before): so the hand-eye calibration and
+    the dimensions saved on this PC load on every start, and a later change of another value in the team file
+    (git pull) still comes through."""
+    base = load_setup(team or SETUP, Path("/nonexistent"))
+    old = _read(local or SETUP_LOCAL)
+    out: dict = {}
+    for section, values in setup.items():
+        if isinstance(values, dict) and isinstance(base.get(section), dict):
+            prev = old.get(section) if isinstance(old.get(section), dict) else {}
+            diff = {k: v for k, v in values.items() if k in prev or base[section].get(k) != v}
+            if diff:
+                out[section] = diff
+        elif section in old or base.get(section) != values:
+            out[section] = values
+    Path(local or SETUP_LOCAL).write_text(yaml.safe_dump(out, sort_keys=False))
 
 
 def limits(setup: dict) -> Limits:
