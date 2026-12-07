@@ -65,7 +65,7 @@ def setup(strokes=None, rs=None):
     T0[:3, :3], T0[:3, 3] = R0, [0.15, 0.15, 0.30]          # tip 75 mm above the plate top, above the hole
     # board mm: x right, y down from the top-left marker; the hole is above (150, 150)
     strokes = strokes or [Stroke(points=[(130, 150), (170, 150)]), Stroke(points=[(150, 120), (150, 180)])]
-    rs = rs or RcmSettings(push_n=3.0, speed=0.03)
+    rs = rs or RcmSettings(speed=0.03)             # 1 N along the pen
     plan = rcm_strokes_plan(geom, board, strokes, T0[:3, 3], R0, rs)
     return board, hole, geom, T0, plan, rs
 
@@ -81,9 +81,10 @@ class RunnerTests(unittest.TestCase):
         virtual = a["plan_t"] >= plan.approach_s
         self.assertLess(a["rcm_mm"][virtual].max(), 1e-6)          # the axis passes the hole centre exactly
         drawing = a["stroke"] >= 0
-        self.assertGreater(a["axial_n"][drawing].max(), 2.0)
-        # force settles at the set value while drawing (3 N, mean over the contact samples)
-        self.assertAlmostEqual(limiter.wipe_force_mean, rs.push_n, delta=0.8)
+        self.assertGreater(a["axial_n"][drawing].max(), 0.7)
+        self.assertLess(a["axial_n"].max(), 4.0)
+        # force settles at the set value while drawing (1 N, mean over the contact samples)
+        self.assertAlmostEqual(limiter.wipe_force_mean, rs.push_n, delta=0.3)
         # ends upright above the plate, out of the hole
         self.assertGreater(arm.T[2, 3], 0.22 + 0.005 + 0.02)
         self.assertIsNone(start_check(geom, arm.T[:3, 3], rs.above_plate))
@@ -101,9 +102,23 @@ class RunnerTests(unittest.TestCase):
 
     def test_axis_off_the_hole_stops(self):
         board, hole, geom, T0, plan, rs = setup()
-        arm = Arm(T0, offset=lambda t: np.array([0.004, 0, 0]) if t > 5.0 else np.zeros(3))
+        arm = Arm(T0, offset=lambda t: np.array([0.005, 0, 0]) if t > 5.0 else np.zeros(3))   # > the 2 mm feedback
         reason, _, _ = run_rcm_plan(lambda: arm, plan, lambda: False, rs.push_n, Safety(max_rcm_mm=2.0))
         self.assertIn("from the hole centre", reason)
+
+    def test_rcm_feedback_pulls_the_axis_back(self):
+        """An arm that sags 0.5 mm sideways (compliance): the feedback shifts the pose until the axis passes c."""
+        board, hole, geom, T0, plan, rs = setup()
+        arm = Arm(T0, offset=lambda t: np.array([0.0005, -0.0003, 0]) if t > 3.0 else np.zeros(3))
+        reason, log, _ = run_rcm_plan(lambda: arm, plan, lambda: False, rs.push_n)
+        self.assertEqual(reason, "done")
+        a = log.arrays()
+        late = a["t"] > 5.0
+        self.assertLess(np.median(a["rcm_mm"][late]), 0.05)
+        self.assertAlmostEqual(np.median(a["rcm_corr_mm"][late]), np.hypot(0.5, 0.3), delta=0.1)
+        off = Arm(T0, offset=lambda t: np.array([0.0005, -0.0003, 0]) if t > 3.0 else np.zeros(3))
+        _, log0, _ = run_rcm_plan(lambda: off, plan, lambda: False, rs.push_n, Safety(rcm_gain=0.0))
+        self.assertGreater(np.median(log0.arrays()["rcm_mm"][log0.arrays()["t"] > 5.0]), 0.3)
 
     def test_stop_request(self):
         board, hole, geom, T0, plan, rs = setup()

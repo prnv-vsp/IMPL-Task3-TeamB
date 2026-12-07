@@ -26,7 +26,7 @@ from .rcm import RcmGeometry
 
 @dataclass
 class RcmSettings:
-    push_n: float = 3.0           # force along the pen axis while drawing (rigid pen: keep it low)
+    push_n: float = 1.0           # force along the pen axis while drawing (rigid pen: at most ~1 N)
     speed: float = 0.030          # m/s along the stroke on the board
     travel: float = 0.060         # m/s on the board between strokes (pen retracted)
     lift: float = 0.010           # m: retraction along the pen axis between strokes
@@ -38,7 +38,8 @@ class RcmSettings:
     approach: float = 0.004       # m: settle this far before the board...
     approach_speed: float = 0.005 # ...then creep on at this speed (m/s), ending on the board
     settle_s: float = 0.25
-    depth: float = 0.002          # m: target this far into the board along the axis while drawing
+    depth: float = 0.0003         # m: target this far into the board along the axis while drawing (~1 N at the
+                                  #    robot's 3000 N/m; the force control along the axis does the rest)
     press_s: float = 0.3          # s to ramp the force up and down, standing still
     min_move_s: float = 0.6       # s: short moves take at least this long
     hover: float = 0.0            # m: dry run, everything this much more retracted, no contact, no force

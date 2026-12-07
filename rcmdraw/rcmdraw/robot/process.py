@@ -35,7 +35,11 @@ def job_env(job: dict) -> dict:
     env = dict(os.environ)
     if str(job.get("robot_ip", "")).strip().lower() == SIM_IP:
         env["PYTHONPATH"] = os.pathsep.join(p for p in (SIM_PYLIBFRANKA, env.get("PYTHONPATH", "")) if p)
+        if job.get("sim_reset"):
+            env["SIM_RESET"] = "1"                     # start upright above the hole, not where the last job ended
     return env
+
+
 STATUS_EVERY_S = 0.1
 
 
@@ -69,12 +73,15 @@ class ProcessRunner:
 
     def _read_stdout(self):
         """STATUS lines -> the status; its new log lines and every other line of output -> the app log."""
-        proc = self._proc
+        proc, name = self._proc, self.name
         for line in proc.stdout:
+            if proc is not self._proc:                   # an older process (its sim viewer still open): ignore it
+                continue
             if line.startswith("STATUS "):
                 d = json.loads(line[7:])
                 d["tool_xy_mm"] = tuple(d["tool_xy_mm"]) if d.get("tool_xy_mm") else None
                 d["forces"] = [tuple(f) for f in d.get("forces", [])]
+                d["trace"] = [[tuple(p) for p in seg] for seg in d.get("trace", [])]
                 new = RunStatus(**d)
                 with self._lock:
                     old_state, self._status = self._status.state, new
@@ -86,14 +93,14 @@ class ProcessRunner:
             elif line.strip():
                 log.info("[%s] stdout: %s", self.name, line.rstrip())
         code = proc.wait()
-        log.info("[%s] robot process ended (exit code %s)", self.name, code)
+        log.info("[%s] robot process ended (exit code %s)", name, code)
         for pipe in (proc.stdout, proc.stdin):
             try:
                 pipe.close()
             except OSError:
                 pass
         with self._lock:
-            if self._status.state == "running":          # ended without a final status
+            if proc is self._proc and self._status.state == "running":     # ended without a final status
                 tail = " | ".join(self._stderr[-3:]) or f"exit code {code}"
                 self._status.state, self._status.message = "error", f"robot process ended: {tail}"
                 log.error("[%s] %s", self.name, self._status.message)

@@ -16,6 +16,7 @@ Environment:
   SIM_TIP=0.350       flange face -> pen tip (m), default the sim's config.TIP_FROM_FLANGE
   SIM_STATE=<file>    where the arm's joints are kept between jobs (default simulation/.sim_state.json)
   SIM_RESET=1         start from the pose above the hole, not from the kept joints
+  SIM_KEEP_VIEWER=0   close the viewer when the job ends (default: it stays until closed or the next sim job)
   SIM_DEBUG=1         print the tool's contacts (> 1 N, every 0.1 s) to stderr (-> the app log)
 """
 from __future__ import annotations
@@ -43,6 +44,7 @@ FAKE = True
 SIM_BACKEND = True
 TAU_RATE_MAX = 1000.0                # Nm/s, FR3 torque rate limit
 STATE_FILE = Path(os.environ.get("SIM_STATE", SIM / ".sim_state.json"))
+VIEWER_MARK = SIM / ".sim_viewer"     # pid of the process whose viewer is the current one
 
 
 def tip_from_flange() -> float:
@@ -136,6 +138,10 @@ class World:
                 self.viewer = mj_viewer.launch_passive(self.m, self.d, show_left_ui=False, show_right_ui=False)
                 self.viewer.cam.lookat[:] = self.hole.centre
                 self.viewer.cam.distance, self.viewer.cam.azimuth, self.viewer.cam.elevation = 1.3, 150, -25
+                try:
+                    VIEWER_MARK.write_text(str(os.getpid()))            # an older viewer still open closes now
+                except OSError:
+                    pass
             except Exception as exc:                                     # no OpenGL: run without a viewer
                 print(f"sim: no viewer ({exc})", file=sys.stderr)
 
@@ -233,7 +239,19 @@ class World:
                     self.viewer.sync()
 
     def close(self):
+        """At the end of the robot process: keep the joints; the viewer stays open (the arm as it ended) until it is
+        closed, the next sim job opens its own, or SIM_KEEP_VIEWER=0."""
         self.save()
+        if self.viewer is not None and os.environ.get("SIM_KEEP_VIEWER", "1") != "0":
+            me, end = str(os.getpid()), time.time() + 3600
+            while self.viewer.is_running() and time.time() < end:
+                try:
+                    if VIEWER_MARK.read_text().strip() != me:
+                        break
+                except OSError:
+                    break
+                self.viewer.sync()
+                time.sleep(0.05)
         if self.viewer is not None:
             try:
                 self.viewer.close()

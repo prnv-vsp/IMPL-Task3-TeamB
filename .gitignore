@@ -8,3 +8,4 @@ logs/
 rcmdraw/config/*.local.yaml
 rcmdraw/config/*.bak.yaml
 simulation/.sim_state.json
+simulation/.sim_viewer

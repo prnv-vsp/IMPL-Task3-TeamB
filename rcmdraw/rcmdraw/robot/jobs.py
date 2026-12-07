@@ -83,7 +83,6 @@ RUN_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.a
 def draw_job(board, hole, strokes, rs, pen_length: float, safety=None, name: str = "drawing") -> dict:
     """The JSON job for run_draw from the app's objects (BoardGeometry, Hole, [Stroke], RcmSettings, Safety)."""
     from dataclasses import asdict
-    from .rcm_runner import Safety
     return {"kind": "draw", "name": name, "pen_length_m": float(pen_length),
             "board": {"width_mm": board.width_mm, "height_mm": board.height_mm, "margin_mm": board.margin_mm,
                       "T_base_drawing": np.asarray(board.T_base_drawing, float).tolist(), "source": board.source},
@@ -92,7 +91,7 @@ def draw_job(board, hole, strokes, rs, pen_length: float, safety=None, name: str
                      "diameter": hole.diameter, "thickness": hole.thickness, "fillet": hole.fillet,
                      "uncertainty": hole.uncertainty, "source": hole.source},
             "strokes": [[list(map(float, p)) for p in s.points] for s in strokes],
-            "settings": asdict(rs), "safety": asdict(safety or Safety())}
+            "settings": asdict(rs), "safety": asdict(safety) if safety else None}
 
 
 def start_check(geom, tip, above_plate: float) -> str | None:
@@ -115,7 +114,7 @@ def run_draw(job: dict, update, log, stop) -> None:
     from ..drawing.strokes import Stroke
     from .rcm import Hole, RcmGeometry
     from .rcm_plans import RcmSettings, rcm_strokes_plan
-    from .rcm_runner import Safety, run_rcm_plan
+    from .rcm_runner import Safety, axial_stop, run_rcm_plan
     b, h = job["board"], job["hole"]
     board = BoardGeometry(width_mm=b["width_mm"], height_mm=b["height_mm"], margin_mm=b.get("margin_mm", 40.0),
                           T_base_drawing=np.asarray(b["T_base_drawing"], float), source=b.get("source", ""))
@@ -124,7 +123,8 @@ def run_draw(job: dict, update, log, stop) -> None:
                 diameter=h["diameter"], thickness=h["thickness"], fillet=h.get("fillet", 0.0),
                 uncertainty=h.get("uncertainty", 0.0), source=h.get("source", ""))
     strokes = [Stroke(points=[tuple(p) for p in pts]) for pts in job["strokes"]]
-    rs, safety = RcmSettings(**job.get("settings", {})), Safety(**job.get("safety", {}))
+    rs = RcmSettings(**job.get("settings", {}))
+    safety = Safety(**job["safety"]) if job.get("safety") else Safety(max_axial_n=axial_stop(rs.push_n))
     L = float(job["pen_length_m"])
     dry = rs.hover > 0
 
@@ -149,17 +149,26 @@ def run_draw(job: dict, update, log, stop) -> None:
             f"RCM {safety.max_rcm_mm:g} mm | hole {hole.source}")
         update(message="moving above the hole", force_target=None if dry else rs.push_n,
                force_stop=safety.max_axial_n, forces=[])
-        forces = []
+        forces, trace, down = [], [], [False]
 
         def on_status(t, tau, Tm, info):
             x, y, hgt = board.from_base(Tm[:3, 3])
+            touching = hgt < 0.001 and not dry
+            if touching:                                  # the drawn line, for the live board view
+                if not down[0]:
+                    trace.append([])
+                seg = trace[-1]
+                if not seg or np.hypot(x - seg[-1][0], y - seg[-1][1]) >= 0.5:
+                    seg.append((round(float(x), 2), round(float(y), 2)))
+            down[0] = touching
             k = info["stroke"]
             msg = ("stopping" if info["stopping"] else "moving above the hole" if tau < plan.approach_s
                    else f"stroke {k + 1}/{len(strokes)}" if k >= 0 else "in the hole / below the plate")
             forces.append((round(t, 3), round(max(info["axial_n"], 0.0), 2)))
             del forces[:-300]
-            update(progress=min(tau / plan.duration, 1.0), message=msg, stroke_index=max(k, 0) + 1,
-                   tool_xy_mm=(x, y), tool_down=hgt < 0.001, force_n=max(info["axial_n"], 0.0),
+            update(progress=min(tau / plan.duration, 1.0), message=msg, stroke_index=max(k, 0),
+                   tool_xy_mm=(x, y), tool_down=touching, force_n=max(info["axial_n"], 0.0),
+                   trace=[list(s) for s in trace],
                    lateral_force_n=max(info["lateral_n"], 0.0), rcm_error_mm=info["rcm_mm"], forces=list(forces))
 
         reason, runlog, limiter = run_rcm_plan(

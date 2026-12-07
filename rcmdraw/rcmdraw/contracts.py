@@ -72,6 +72,7 @@ class RunStatus:
     rcm_error_mm: float | None = None       # distance of the actual pen axis from the hole centre
     log: list[str] = field(default_factory=list)
     forces: list[tuple[float, float]] = field(default_factory=list)   # (robot time s, axial force N)
+    trace: list[list[tuple[float, float]]] = field(default_factory=list)   # what the pen drew: board mm, per stroke
     force_target: float | None = None
     force_stop: float | None = None
 

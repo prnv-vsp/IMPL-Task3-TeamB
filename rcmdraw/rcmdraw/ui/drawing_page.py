@@ -1,5 +1,5 @@
 """Drawing mode: pick an SVG, place it in the drawing circle, motion settings, board preview, plan
-check, simulate (plays the plan back), stop.
+check, simulate (the drawing job on the MuJoCo sim), draw on the robot, stop; the board view follows live.
 
 All inputs live in st.session_state under widget keys, so ensure_plan() (called before the page) always plans
 with the current values.
@@ -7,6 +7,7 @@ with the current values.
 from __future__ import annotations
 
 import hashlib
+import importlib.util
 import logging
 
 import numpy as np
@@ -20,6 +21,7 @@ from . import state
 
 UPLOAD = "Upload …"
 log = logging.getLogger("rcmdraw.drawing")
+DEFAULT_FORCE_N = 1.0      # N along the pen: the pen is rigid in the tube, keep it low
 DRY_HOVER = 0.020           # m: dry run, everything this much more retracted along the pen (no contact)
 
 
@@ -30,12 +32,11 @@ def defaults() -> None:
     ss.setdefault("diameter_mm", float(ss.setup["draw_circle"]["default_mm"]))
     ss.setdefault("dx_mm", 0.0)
     ss.setdefault("dy_mm", 0.0)
-    ss.setdefault("force_n", 3.0)
+    ss.setdefault("force_n", DEFAULT_FORCE_N)
     ss.setdefault("speed_mm_s", 30.0)
     ss.setdefault("lift_mm", 10.0)
     ss.setdefault("sim_speed", 5)
     ss.setdefault("dry_run", False)
-    ss.setdefault("robot_trace", [])
 
 
 def settings() -> RcmSettings:
@@ -46,6 +47,10 @@ def settings() -> RcmSettings:
 def busy() -> bool:
     """A playback or a robot job is running."""
     return st.session_state.runner.status().running or state.ROBOT.status().running
+
+
+def mujoco_available() -> bool:
+    return importlib.util.find_spec("mujoco") is not None
 
 
 def live_runner():
@@ -136,8 +141,10 @@ def page() -> None:
             ss.diameter_mm, ss.dx_mm, ss.dy_mm = default_mm, 0.0, 0.0
         st.button("Centre, default size", on_click=reset, disabled=running)
         with st.expander("Motion"):
-            st.slider("Force along the pen (N)", 0.5, 10.0, key="force_n", step=0.5, disabled=running,
-                      help="The pen is rigid: keep it low.")
+            from ..robot.rcm_runner import axial_stop
+            st.slider("Force along the pen (N)", 0.2, 5.0, key="force_n", step=0.1, disabled=running,
+                      help=f"Default {DEFAULT_FORCE_N:g} N (the pen is rigid in the tube). The run stops smoothly at "
+                           f"{axial_stop(ss.force_n):g} N (3 N above, at least 4 N).")
             st.slider("Drawing speed (mm/s)", 5.0, 80.0, key="speed_mm_s", step=5.0, disabled=running)
             st.slider("Retract between strokes (mm)", 3.0, 30.0, key="lift_mm", step=1.0, disabled=running)
             st.toggle("Dry run on the robot", key="dry_run", disabled=running,
@@ -154,23 +161,44 @@ def page() -> None:
             _live()
 
 
-def _draw() -> None:
+def _start_job(board, hole, strokes, robot_ip: str, name: str, sim_reset: bool = False) -> None:
     ss = st.session_state
     from ..robot.jobs import draw_job
-    board, hole, _ = state.active()
     rs = settings()
     if ss.dry_run:
         rs.hover = DRY_HOVER
-    L = config.pen_length(ss.setup, ss.robot_ip)
-    name = f"Draw {ss.drawing_name}" + (" (dry run)" if ss.dry_run else "")
+        name += " (dry run)"
     try:
-        job = draw_job(board, hole, ss.planned[1], rs, L, name=ss.drawing_name)
-        job["robot_ip"] = ss.robot_ip
+        job = draw_job(board, hole, strokes, rs, config.pen_length(ss.setup, robot_ip), name=ss.drawing_name)
+        job["robot_ip"], job["sim_reset"] = robot_ip, sim_reset
         state.ROBOT.start(job, name=name)
-        ss.robot_drawing, ss.robot_trace = True, []
-        state.log(f"{name} on {ss.robot_ip}" + (" (MuJoCo sim)" if config.is_sim(ss.robot_ip) else ""))
+        ss.robot_drawing = True
+        ss.live_setup = (board, config.geometry(board, hole), strokes)       # what the board view shows
+        state.log(f"{name} on {robot_ip}" + (" (MuJoCo sim)" if config.is_sim(robot_ip) else ""))
     except Exception as exc:
         state.flash("error", f"Could not start: {exc}", exc)
+
+
+def _draw() -> None:
+    """Draw on the robot of the Robot page (or the sim, robot IP "sim"), with the active calibrations."""
+    ss = st.session_state
+    board, hole, _ = state.active()
+    _start_job(board, hole, ss.planned[1], ss.robot_ip, f"Draw {ss.drawing_name}")
+
+
+def _simulate() -> None:
+    """The real drawing job on the MuJoCo sim (a viewer opens), the drawing placed on the sim's board the same way
+    (size, shift around the point below the hole); it starts upright above the hole."""
+    ss = st.session_state
+    board, hole = config.sim_board(), config.sim_hole(ss.setup)
+    try:
+        geom = config.geometry(board, hole)
+        placement = fit_in_circle(ss.drawing, circle_centre_mm(board, geom), ss.diameter_mm, ss.dx_mm, ss.dy_mm)
+        strokes = svg_to_strokes(ss.drawing, placement)
+    except Exception as exc:
+        state.flash("error", f"Could not place the drawing in the sim: {exc}", exc)
+        return
+    _start_job(board, hole, strokes, config.SIM_IP, f"Draw {ss.drawing_name} (MuJoCo)", sim_reset=True)
 
 
 def _actions(demo: bool) -> None:
@@ -179,14 +207,20 @@ def _actions(demo: bool) -> None:
     runner = ss.runner
     running = busy()
     c = st.columns([1.1, 1.3, 1, 1.4], vertical_alignment="bottom")
-    if c[0].button("Simulate", disabled=running, width="stretch",
-                   help="Plays the plan back on the board view (no robot, no physics)."):
-        ss.robot_drawing = False
-        runner.start_plan(ss.planned[2], state.geometry()[0], speed=ss.sim_speed, name=ss.drawing_name)
-        state.log(f"Simulate {ss.drawing_name}")
-        st.rerun()
-    c[1].select_slider("Speed", [1, 2, 5, 10], key="sim_speed", format_func=lambda v: f"{v}×",
-                       label_visibility="collapsed")
+    if mujoco_available():
+        c[0].button("Simulate", on_click=_simulate, disabled=running, type="primary", width="stretch",
+                    help="Runs the drawing job on the MuJoCo sim (FR3, CAD tool, hole stand); a viewer window opens "
+                         "and stays open until you close it.")
+        c[1].caption("MuJoCo, real time")
+    else:
+        if c[0].button("Simulate", disabled=running, type="primary", width="stretch",
+                       help="Plays the plan back on the board view (install mujoco for the MuJoCo sim)."):
+            ss.robot_drawing = False
+            runner.start_plan(ss.planned[2], state.geometry()[0], speed=ss.sim_speed, name=ss.drawing_name)
+            state.log(f"Simulate {ss.drawing_name}")
+            st.rerun()
+        c[1].select_slider("Speed", [1, 2, 5, 10], key="sim_speed", format_func=lambda v: f"{v}×",
+                           label_visibility="collapsed")
 
     def stop():
         runner.stop()
@@ -204,7 +238,7 @@ def _actions(demo: bool) -> None:
     tip = " ".join(blocked) or (("MuJoCo sim (robot IP \"sim\"): " if sim else f"Robot {ss.robot_ip}: ")
                                  + "inserts the pen upright through the hole, draws with the force along the pen, "
                                    "pulls it out. Start with the pen above the plate.")
-    c[3].button(label, on_click=_draw, type="primary", disabled=running or bool(blocked), width="stretch", help=tip)
+    c[3].button(label, on_click=_draw, disabled=running or bool(blocked), width="stretch", help=tip)
 
 
 def _live() -> None:
@@ -217,22 +251,17 @@ def _live() -> None:
         if planned is None:
             return
         board, geom, _ = state.geometry()
+        strokes = planned[1]
         runner = live_runner()
+        if runner is state.ROBOT and ss.get("live_setup"):
+            board, geom, strokes = ss.live_setup
         s = runner.status()
         active = s.state != "idle"
-        if runner is state.ROBOT:                          # the robot reports its tip: draw what it drew
-            if s.running and s.tool_xy_mm is not None:
-                tr = ss.robot_trace
-                if s.tool_down:
-                    if not tr or tr[-1] is None:
-                        tr.append([])
-                    tr[-1].append(tuple(s.tool_xy_mm))
-                elif tr and tr[-1] is not None:
-                    tr.append(None)
-            trace = [seg for seg in ss.robot_trace if seg]
+        if runner is state.ROBOT:                          # the robot process sends what the pen drew
+            trace = [list(seg) for seg in s.trace if seg]
         else:
             trace = [list(seg) for seg in runner.trace] if active else None
-        st.markdown(preview.board_svg(board, geom, planned[1], ss.diameter_mm,
+        st.markdown(preview.board_svg(board, geom, strokes, ss.diameter_mm,
                                       float(ss.setup["draw_circle"]["max_mm"]), trace=trace,
                                       tip=s.tool_xy_mm if s.running else None, tip_down=s.tool_down),
                     unsafe_allow_html=True)

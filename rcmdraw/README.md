@@ -36,9 +36,9 @@ python3 -m venv .venv && .venv/bin/pip install -r requirements.txt     # once
 
 | Mode | What |
 |---|---|
-| Drawing | Pick or upload an SVG, size (default 150 mm circle, max 200 mm) and shift, motion settings, board preview (EraseBot look: grid, markers, area outside the drawing circle shaded, moves dashed), check against the limits, Simulate (plays the plan back on the board view), Stop, Draw on the robot (or in the MuJoCo sim) with live RCM error and forces, dry-run toggle |
-| Calibration | Live camera with the detected markers; hand-eye calibration (guide the arm to 15+ views, Add view, Solve, Save); board calibration (camera or YAML); hole calibration (YAML) |
 | Robot | Connection and live pose; home pose: Go to home, Stop, take the current pose or type it; dimensions (circle, hole, shaft, pen length) |
+| Calibration | Live camera with the detected markers; hand-eye calibration (guide the arm to 15+ views, Add view, Solve, Save); board calibration (camera or YAML); hole calibration (YAML) |
+| Drawing | Pick or upload an SVG, size (default 150 mm circle, max 200 mm) and shift, motion settings, board preview (EraseBot look: grid, markers, area outside the drawing circle shaded, moves dashed), check against the limits, Simulate (the drawing job on the MuJoCo sim, viewer + live board view; without mujoco: playback on the board view), Stop, Draw on the robot (or in the MuJoCo sim) with live RCM error and forces, dry-run toggle |
 
 Order at the robot: Robot (connect, home) → Calibration (hand-eye once, then board, hole) → Drawing.
 
@@ -51,14 +51,15 @@ Without board and hole calibration the app uses a demo setup (hole 220 mm above 
 .venv/bin/streamlit run app/streamlit_app.py
 ```
 
-Robot → Robot IP **`sim`**, then Drawing → **Draw in the MuJoCo sim**. The robot jobs (draw, go to home) run
-unchanged on the sim: the robot process gets `simulation/franka_sim/pylibfranka.py` instead of the real
+Drawing → **Simulate**: the drawing job runs on the MuJoCo sim, a viewer window opens (and stays open until you close
+it or simulate again), and the board view shows the drawn line live, as on the real robot. With the robot IP **`sim`**
+(Robot page) Go to home and Draw on the robot run on the sim too. The robot jobs run unchanged on the sim: the robot process gets `simulation/franka_sim/pylibfranka.py` instead of the real
 pylibfranka, which emulates the FR3's joint and Cartesian pose controllers on the sim's FR3 with the CAD tool and
 hole stand. A viewer opens while a job runs (in real time). Board, hole and pen length (350 mm) are the sim's
-(`simulation/calib`). The arm's pose is kept between jobs (`simulation/.sim_state.json`; delete it to start above
-the hole again).
+(`simulation/calib`). Simulate always starts upright above the hole; with the robot IP `sim` the arm's pose is kept
+between jobs (`simulation/.sim_state.json`).
 
-The drawing job inserts the pen upright through the hole, draws with the force along the pen axis (3 N), pulls it
+The drawing job inserts the pen upright through the hole, draws with the force along the pen axis (default 1 N, set in Drawing → Motion; safety stop 3 N above it, at least 4 N), pulls it
 out, and stops smoothly when the pen axis is more than 2 mm from the hole centre or a force in the board plane goes
 above 6 N (the tube against the hole edge). Each run is saved to `logs/runs/draw-*.npz` (measured and commanded tip,
 RCM error, forces) for plots.

@@ -10,6 +10,10 @@ pose_runner), with three additions for the hole:
                              own push is along its normal, the drawing friction ~1 N). Not the force across the pen
                              axis: a tilted pen pressed on the board has a part of the board's push across its axis.
 
+  RCM feedback               the measured axis is pulled back onto c: the commanded pose is shifted by the integral
+                             of the measured offset (as the RCM error feedback in Sadeghian et al. 2018). The board
+                             pushing a tilted pen sideways otherwise moves the axis off c by the arm's compliance.
+
 Above a limit, or on a stop request, the plan time slows down smoothly to a standstill (no velocity jump), as in
 pose_runner. Every 10 ms a sample goes into the run log (measured / commanded tip, RCM error, forces): saved as .npz
 for plots, summarised in the log.
@@ -30,10 +34,18 @@ STATUS_EVERY = 20           # ticks between status callbacks
 
 @dataclass
 class Safety:
-    max_axial_n: float = 12.0        # force along the pen axis above its in-air value
+    max_axial_n: float = 4.0         # force along the pen axis above its in-air value (see axial_stop)
+    force_tau_s: float = 0.03        # forces low-pass filtered for the checks (contact and the estimate are noisy)
     max_lateral_n: float = 6.0       # force in the board plane above its in-air value (tube against the hole)
     max_rcm_mm: float = 2.0          # measured pen axis this far from the hole centre
     rcm_grace_s: float = 0.05        # the RCM error must stay above the limit this long (one noisy tick is no stop)
+    rcm_gain: float = 20.0           # 1/s: RCM feedback (0: off)
+    rcm_max_corr_mm: float = 2.0     # the RCM feedback shifts the pose at most this far
+
+
+def axial_stop(push_n: float) -> float:
+    """The force stop along the pen for a set drawing force: 3 N above it, at least 4 N."""
+    return max(4.0, float(push_n) + 3.0)
 
 
 @dataclass
@@ -46,6 +58,7 @@ class RunLog:
     axial_n: list = field(default_factory=list)
     lateral_n: list = field(default_factory=list)
     lift_offset_mm: list = field(default_factory=list)
+    rcm_corr_mm: list = field(default_factory=list)      # shift of the commanded pose by the RCM feedback
     stroke: list = field(default_factory=list)
 
     def arrays(self) -> dict:
@@ -58,7 +71,8 @@ class RunLog:
         err = np.linalg.norm(a["tip"] - a["target"], axis=1) * 1000
         return (f"{a['t'][-1]:.1f} s | RCM error mean {a['rcm_mm'].mean():.2f} mm, max "
                 f"{a['rcm_mm'].max():.2f} mm | tracking error mean {err.mean():.1f} mm, max {err.max():.1f} mm | "
-                f"axial force max {a['axial_n'].max():.1f} N, lateral max {a['lateral_n'].max():.1f} N")
+                f"axial force max {a['axial_n'].max():.1f} N, sideways max {a['lateral_n'].max():.1f} N | RCM feedback "
+                f"shifted the pose up to {a['rcm_corr_mm'].max():.2f} mm")
 
 
 def run_rcm_plan(ctrl_start, plan: RcmPlan, stop_requested, push_n: float | None, safety: Safety = None,
@@ -78,7 +92,9 @@ def run_rcm_plan(ctrl_start, plan: RcmPlan, stop_requested, push_n: float | None
     ctrl = ctrl_start()
     t, i, reason = 0.0, 0, "done"
     air_ax, air_lat, base_ax, base_lat = [], [], None, None
+    ax_f = lat_f = 0.0                                          # filtered, above the in-air values
     rcm_over = 0.0
+    corr = np.zeros(3)                                          # RCM feedback: shift of the commanded pose (m)
     log = RunLog()
     while True:
         state, period = ctrl.readOnce()
@@ -95,8 +111,17 @@ def run_rcm_plan(ctrl_start, plan: RcmPlan, stop_requested, push_n: float | None
                 base_ax, base_lat = float(np.median(air_ax)), float(np.median(air_lat))
         ax_rel = f_ax - (base_ax if base_ax is not None else float(np.median(air_ax)))
         lat_rel = f_lat - (base_lat if base_lat is not None else float(np.median(air_lat)))
+        k = min(dt / safety.force_tau_s, 1.0)
+        ax_f, lat_f = ax_f + k * (ax_rel - ax_f), lat_f + k * (lat_rel - lat_f)
+        ax_rel, lat_rel = ax_f, lat_f
         rcm = axis_distance(T, c) * 1000
         through = clock.tau >= plan.approach_s                  # the free approach above the plate is not checked
+        if through and safety.rcm_gain > 0:
+            d = c - T[:3, 3]
+            corr += safety.rcm_gain * dt * (d - (d @ a) * a)    # move the axis towards c (across the axis)
+            n = float(np.linalg.norm(corr))
+            if n > safety.rcm_max_corr_mm / 1000:
+                corr *= safety.rcm_max_corr_mm / 1000 / n
         rcm_over = rcm_over + dt if through and rcm > safety.max_rcm_mm else 0.0
 
         if clock.t_stop is None:
@@ -127,6 +152,7 @@ def run_rcm_plan(ctrl_start, plan: RcmPlan, stop_requested, push_n: float | None
             if limiter is not None:
                 dz = float(limiter(lift, f_ax, dt))             # > 0: retracted further along the axis
             Tc = geom.pose(u, v, lift + dz)
+            Tc[:3, 3] += corr
         cmd = plf.CartesianPose(to_flat(Tc))
         cmd.motion_finished = done
         ctrl.writeOnce(cmd)
@@ -136,6 +162,7 @@ def run_rcm_plan(ctrl_start, plan: RcmPlan, stop_requested, push_n: float | None
             log.tip.append(T[:3, 3].copy()), log.target.append(Tc[:3, 3].copy())
             log.rcm_mm.append(rcm), log.axial_n.append(ax_rel), log.lateral_n.append(lat_rel)
             log.lift_offset_mm.append(dz * 1000), log.stroke.append(plan.stroke_at(tau))
+            log.rcm_corr_mm.append(float(np.linalg.norm(corr)) * 1000)
         if on_status is not None and i % STATUS_EVERY == 0:
             on_status(t, tau, T, dict(axial_n=ax_rel, lateral_n=lat_rel, rcm_mm=rcm, stroke=plan.stroke_at(tau),
                                       stopping=clock.t_stop is not None))

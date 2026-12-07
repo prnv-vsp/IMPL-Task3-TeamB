@@ -3,9 +3,9 @@
 Run from the rcmdraw folder:
     .venv/bin/streamlit run app/streamlit_app.py
 
-  Drawing      SVG, size and position in the drawing circle, board preview, simulate, stop
-  Calibration  live camera, hand-eye (flange -> camera), board (camera or file), hole (file)
   Robot        connection and live pose, home pose (go there, take the current pose), dimensions
+  Calibration  live camera, hand-eye (flange -> camera), board (camera or file), hole (file)
+  Drawing      SVG, size and position in the drawing circle, live board view, simulate (MuJoCo), draw, stop
 """
 from __future__ import annotations
 
@@ -54,9 +54,9 @@ drawing_page.defaults()
 state.keep_widget_values()
 drawing_page.ensure_plan()
 
-MODES = ["Drawing", "Calibration", "Robot"]
+MODES = ["Robot", "Calibration", "Drawing"]          # the order of work at the robot
 if ss.get("mode") not in MODES:          # clicking the selected mode again deselects it: stay where we were
-    ss.mode = ss.get("mode_last", "Drawing")
+    ss.mode = ss.get("mode_last", MODES[0])
 ss.mode_last = ss.mode
 left, mid, right = st.columns([1.3, 2, 2.4], vertical_alignment="center")
 left.markdown('<div class="rd-title">RCM<span class="accent">Draw</span></div>', unsafe_allow_html=True)
@@ -79,7 +79,7 @@ if errors:
 right.markdown('<div style="text-align:right">' + "".join(chips) + "</div>", unsafe_allow_html=True)
 
 state.show_flash()
-PAGES = {"Drawing": drawing_page.page, "Calibration": calibration_page.page, "Robot": robot_page.page}
+PAGES = {"Robot": robot_page.page, "Calibration": calibration_page.page, "Drawing": drawing_page.page}
 try:
     PAGES[ss.mode]()
 except Exception as exc:                 # into the log with the traceback; Streamlit still shows it on the page

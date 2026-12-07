@@ -40,7 +40,7 @@ class SimBridgeTests(unittest.TestCase):
         self.assertLess(rcm_mean, 0.3)
         force = [line for line in s.log if line.startswith("force control:")][0]
         mean_n = float(force.split("mean in contact ")[1].split(" N")[0])
-        self.assertAlmostEqual(mean_n, 3.0, delta=1.0)
+        self.assertAlmostEqual(mean_n, 1.0, delta=0.4)
         path = [line for line in s.log if line.startswith("run log saved: ")][0].split(": ", 1)[1]
         a = np.load(path)
         self.assertGreater(len(a["t"]), 100)
