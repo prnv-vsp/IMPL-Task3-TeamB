@@ -1,6 +1,6 @@
 # Plan: motion planning through the hole (RCM)
 
-Status: draft (Timo), before reading the RCM paper.
+Status: draft (Timo), before reading the RCM paper. Steps 1-4 (planning side) done, see below.
 
 ## Setup
 
@@ -28,10 +28,10 @@ So every pose passes through c, and SmoothPath / minimum jerk / rounded corners 
 ## Steps
 
 1. Repository structure, modules from EraseBot (done).
-2. `rcm.py` with unit tests (axis through c, lift = 0 on the board, continuous orientation).
-3. Workspace check: drawing circle, tilt, flange/camera above the plate, room in the hole
+2. (done) `rcm.py` with unit tests (axis through c, lift = 0 on the board, continuous orientation).
+3. (done, except IK) Workspace check: drawing circle, tilt, flange/camera above the plate, room in the hole
    (~ 21 mm · cos θ − plate thickness · sin θ − shaft diameter), IK against joint limits (FR3 URDF).
-4. RCM motion plan: insert (vertical above c, straight down), travel retracted, lower, stroke, lift, ..., pull out.
+4. (done) RCM motion plan (`rcm_plans.py`): insert (vertical above c, straight down), travel retracted, lower, stroke, lift, ..., pull out.
 5. Control: force control along the pen axis (rigid pen: low force, ~2-5 N, low force stop); every tick the
    distance of the actual axis from c and the lateral force are checked, soft stop above the tolerance.
    Plan A: robot's Cartesian pose controller (as in EraseBot). Plan B: own IK with null space + joint control.
