@@ -22,7 +22,7 @@ from . import state
 UPLOAD = "Upload …"
 log = logging.getLogger("rcmdraw.drawing")
 DEFAULT_FORCE_N = 1.0      # N along the pen: the pen is rigid in the tube, keep it low
-DRY_HOVER = 0.020           # m: dry run, everything this much more retracted along the pen (no contact)
+DRY_HOVER = 0.020           # m: dry run default, everything this much more retracted along the pen (no contact)
 
 
 def defaults() -> None:
@@ -37,6 +37,7 @@ def defaults() -> None:
     ss.setdefault("lift_mm", 10.0)
     ss.setdefault("sim_speed", 5)
     ss.setdefault("dry_run", False)
+    ss.setdefault("dry_gap_mm", DRY_HOVER * 1000)
 
 
 def settings() -> RcmSettings:
@@ -148,8 +149,14 @@ def page() -> None:
             st.slider("Drawing speed (mm/s)", 5.0, 80.0, key="speed_mm_s", step=5.0, disabled=running)
             st.slider("Retract between strokes (mm)", 3.0, 30.0, key="lift_mm", step=1.0, disabled=running)
             st.toggle("Dry run on the robot", key="dry_run", disabled=running,
-                      help=f"The same path {DRY_HOVER * 1000:.0f} mm more retracted along the pen: the pen never "
+                      help=f"The same path {ss.dry_gap_mm:g} mm more retracted along the pen: the pen never "
                            "touches the board, no force.")
+            if ss.dry_run:
+                st.number_input("Dry-run gap above the board (mm)", 2.0, 50.0, key="dry_gap_mm", step=1.0,
+                                disabled=running,
+                                help="How far the pen tip stays off the board, along the pen axis (tilted pen: a "
+                                     "little less straight above the board). The retraction between strokes comes "
+                                     "on top. If the board calibration is off by more than this, the pen touches.")
         if ss.drawing is not None:
             for w in ss.drawing.warnings:
                 st.caption(f"⚠ {w}")
@@ -167,8 +174,8 @@ def _start_job(board, hole, strokes, robot_ip: str, name: str, sim_reset: bool =
     from ..robot.jobs import draw_job
     rs = settings()
     if ss.dry_run:
-        rs.hover = DRY_HOVER
-        name += " (dry run)"
+        rs.hover = float(ss.dry_gap_mm) / 1000
+        name += f" (dry run, {ss.dry_gap_mm:g} mm above the board)"
     try:
         job = draw_job(board, hole, strokes, rs, config.pen_length(ss.setup, robot_ip), name=ss.drawing_name,
                        pen_xy=config.pen_tip_xy(ss.setup, robot_ip))
