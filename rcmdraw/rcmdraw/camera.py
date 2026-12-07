@@ -37,6 +37,16 @@ class NotAvailable(RuntimeError):
 
 
 # ---------------------------------------------------------------- D435
+def _hint(error: str) -> str:
+    if "No RealSense camera found" in error:
+        return ""
+    if "busy" in error.lower() or "errno=16" in error:
+        return (" Another program has the D435 open: often a second Streamlit app (EraseBot, or rcmdraw on another "
+                "port, e.g. this page on 8502 while 8501 still runs). Terminal: fuser -v /dev/video* shows it; "
+                "pkill -f 'streamlit run' stops all Streamlit apps, then ./start_rcmdraw.sh.")
+    return " Close realsense-viewer or other camera programs."
+
+
 def get():
     """The open D435 (opened on first use)."""
     global _camera, _failed, _last_error
@@ -57,7 +67,7 @@ def get():
                 log.info("camera opened: %s, K = %s", _camera.name, _camera.K.round(1).tolist())
                 return _camera
             except Exception as exc:           # not plugged in, or another program has it open
-                hint = "" if "No RealSense camera found" in str(exc) else " Close realsense-viewer or other camera programs."
+                hint = _hint(str(exc))
                 _failed = (time.time(), f"{exc}{hint}")
         if _failed[1] != _last_error:          # each new reason once, not every retry
             _last_error = _failed[1]

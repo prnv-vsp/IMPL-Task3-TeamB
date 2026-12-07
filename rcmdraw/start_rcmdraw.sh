@@ -48,6 +48,12 @@ if [ -n "$missing" ]; then
     echo "WARNING: not installed:$missing (see rcmdraw/$LOG). The app starts without them:" >&2
     echo "  pyrealsense2 = real camera, mujoco = simulation, pylibfranka = real robot." >&2
 fi
+others=$(pgrep -af "streamlit run" | grep -v -- "--server.port $PORT")
+if [ -n "$others" ]; then          # e.g. EraseBot or a hand-started rcmdraw: one of them may hold the D435
+    echo "WARNING: other Streamlit apps run (only one program can open the D435):" >&2
+    echo "$others" | sed 's/^/  /' >&2
+    echo "  Stop them with: pkill -f 'streamlit run'   (then ./start_rcmdraw.sh again)" >&2
+fi
 echo "=== $(date) start on port $PORT, code: $CODE" >>"$LOG"
 nohup setsid .venv/bin/streamlit run app/streamlit_app.py --server.port "$PORT" --server.headless true \
     >>"$LOG" 2>&1 < /dev/null &
