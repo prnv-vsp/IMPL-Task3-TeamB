@@ -47,6 +47,45 @@ class TipCircleTests(unittest.TestCase):
         up = tcirc.hole_yaml(f, 0.0, 1.0, normal=[0, 0, 2.0])
         np.testing.assert_allclose(up["plate_normal_base"], [0, 0, 1.0])
 
+    def test_tripod_rim_centre_height_and_hole_diameter(self):
+        """3 points on a big rim (a tripod table top, r 150 mm): its centre and height are the RCM point; the hole
+        diameter written is the one given, not the rim's."""
+        rng = np.random.default_rng(6)
+        c, n = np.array([0.45, 0.05, 0.31]), np.array([0.0, 0.0, 1.0])
+        Rs, ps = tcirc.synthetic(T_PEN, c, n, 0.150, [15, 140, 255], rng)
+        f = tcirc.fit_circle(tcirc.tip_points(Rs, ps, T_PEN))
+        np.testing.assert_allclose(f["centre"], c, atol=1e-9)
+        self.assertAlmostEqual(f["radius"], 0.150, places=9)
+        d = tcirc.hole_yaml(f, 0.0, 1.0, diameter_mm=30.0)
+        self.assertEqual(d["diameter_mm"], 30.0)
+        self.assertAlmostEqual(d["measured_diameter_mm"], 300.0, places=2)
+        hole = Hole.from_yaml(d, {"hole": {"diameter_mm": 21.0}})
+        np.testing.assert_allclose(hole.centre, c, atol=1e-9)
+        self.assertAlmostEqual(hole.diameter, 0.030)
+        self.assertNotIn("diameter_mm", tcirc.hole_yaml(f, 0.0, 1.0))          # not given: rcm_setup's is used
+
+    def test_save_hole_writes_backup_and_readable_file(self):
+        import tempfile
+        from pathlib import Path
+        from unittest import mock
+        from rcmdraw import config
+        rng = np.random.default_rng(7)
+        Rs, ps = tcirc.synthetic(T_PEN, C, N, 0.150, [0, 120, 240], rng)
+        f = tcirc.fit_circle(tcirc.tip_points(Rs, ps, T_PEN))
+        with tempfile.TemporaryDirectory() as d:
+            hole_path = Path(d) / "hole_calibration.local.yaml"
+            hole_path.write_text("old: 1\n")
+            with mock.patch.object(config, "HOLE", hole_path), mock.patch.object(config, "load_board", lambda: None), \
+                    contextlib.redirect_stdout(io.StringIO()) as out:
+                tcirc.save_hole(f, 0.0, 1.0, diameter_mm=30.0)
+            backups = list(Path(d).glob("hole_calibration.before_*.local.yaml"))
+            self.assertEqual(len(backups), 1)
+            self.assertEqual(backups[0].read_text(), "old: 1\n")
+            hole = Hole.from_yaml(str(hole_path), {"hole": {}})
+            np.testing.assert_allclose(hole.centre, C, atol=1e-9)
+            self.assertAlmostEqual(hole.diameter, 0.030)
+            self.assertIn("RCM point", out.getvalue())
+
 
 if __name__ == "__main__":
     unittest.main()
