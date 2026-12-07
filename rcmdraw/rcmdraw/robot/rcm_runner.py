@@ -82,9 +82,11 @@ class RunLog:
 
 
 def run_rcm_plan(ctrl_start, plan: RcmPlan, stop_requested, push_n: float | None, safety: Safety = None,
-                 on_status=None, settle_s: float = 0.5) -> tuple[str, RunLog, ContactForceLimiter | None]:
+                 on_status=None, settle_s: float = 0.5,
+                 runlog: RunLog | None = None) -> tuple[str, RunLog, ContactForceLimiter | None]:
     """Execute `plan` through a Cartesian pose control session (ctrl_start() -> libfranka control object; O_T_EE
-    must be the pen tip). push_n None: no force control (dry run). on_status(t, plan_t, T_measured, info) every
+    must be the pen tip). runlog: fill this RunLog (the caller keeps it if libfranka raises mid-run).
+    push_n None: no force control (dry run). on_status(t, plan_t, T_measured, info) every
     20 ms with info = dict(axial_n, lateral_n, rcm_mm, stroke, stopping).
     Returns (reason, run log, the force limiter or None). reason: "done", "stopped by the user" or "... STOP: ..."."""
     import pylibfranka as plf
@@ -103,7 +105,7 @@ def run_rcm_plan(ctrl_start, plan: RcmPlan, stop_requested, push_n: float | None
     rcm_over = 0.0
     corr = np.zeros(3)                                          # RCM feedback: shift of the commanded pose (m)
     corr_ref, corr_v, d_f = np.zeros(3), np.zeros(3), None      # its target (integral), rate, filtered error
-    log = RunLog()
+    log = runlog if runlog is not None else RunLog()
     while True:
         state, period = ctrl.readOnce()
         dt = period.to_sec()
