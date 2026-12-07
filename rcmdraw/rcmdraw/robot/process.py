@@ -26,6 +26,16 @@ from ..contracts import RunStatus
 
 log = logging.getLogger("rcmdraw.robot")
 PACKAGE_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+SIM_PYLIBFRANKA = os.path.join(os.path.dirname(PACKAGE_ROOT), "simulation", "franka_sim")
+SIM_IP = "sim"                         # robot IP that runs the jobs on the MuJoCo sim (simulation/franka_sim)
+
+
+def job_env(job: dict) -> dict:
+    """The robot process's environment: with the robot IP "sim" the sim's pylibfranka comes first."""
+    env = dict(os.environ)
+    if str(job.get("robot_ip", "")).strip().lower() == SIM_IP:
+        env["PYTHONPATH"] = os.pathsep.join(p for p in (SIM_PYLIBFRANKA, env.get("PYTHONPATH", "")) if p)
+    return env
 STATUS_EVERY_S = 0.1
 
 
@@ -51,7 +61,7 @@ class ProcessRunner:
             self._status = RunStatus(state="running", message="starting the robot process", log=[f"start {self.name}"])
         self._proc = subprocess.Popen([sys.executable, "-m", "rcmdraw.robot.process"], cwd=PACKAGE_ROOT,
                                       stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                                      text=True, bufsize=1)
+                                      text=True, bufsize=1, env=job_env(job))
         self._proc.stdin.write(json.dumps(job) + "\n")
         self._proc.stdin.flush()
         threading.Thread(target=self._read_stdout, daemon=True).start()

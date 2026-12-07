@@ -75,4 +75,111 @@ def run_home(job: dict, update, log, stop) -> None:
            message="at the home pose" if done else "stopped on the way home")
 
 
-JOBS = {"home": run_home}
+# ---------------------------------------------------------------- drawing
+CARTESIAN_IMPEDANCE = [3000.0, 3000.0, 3000.0, 300.0, 300.0, 300.0]
+RUN_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "logs", "runs")
+
+
+def draw_job(board, hole, strokes, rs, pen_length: float, safety=None, name: str = "drawing") -> dict:
+    """The JSON job for run_draw from the app's objects (BoardGeometry, Hole, [Stroke], RcmSettings, Safety)."""
+    from dataclasses import asdict
+    from .rcm_runner import Safety
+    return {"kind": "draw", "name": name, "pen_length_m": float(pen_length),
+            "board": {"width_mm": board.width_mm, "height_mm": board.height_mm, "margin_mm": board.margin_mm,
+                      "T_base_drawing": np.asarray(board.T_base_drawing, float).tolist(), "source": board.source},
+            "hole": {"centre": np.asarray(hole.centre, float).tolist(),
+                     "normal": None if hole.normal is None else np.asarray(hole.normal, float).tolist(),
+                     "diameter": hole.diameter, "thickness": hole.thickness, "fillet": hole.fillet,
+                     "uncertainty": hole.uncertainty, "source": hole.source},
+            "strokes": [[list(map(float, p)) for p in s.points] for s in strokes],
+            "settings": asdict(rs), "safety": asdict(safety or Safety())}
+
+
+def start_check(geom, tip, above_plate: float) -> str | None:
+    """Where the free approach may start from: the pen tip above the plate (it then moves upright over the hole),
+    never in or below it. None: fine, else the reason."""
+    h = float((np.asarray(tip, float) - geom.c) @ geom.n_plate) - geom.hole.top
+    if h < min(0.010, above_plate):
+        return (f"the pen tip is {h * 1000:.0f} mm above the plate top: start with the pen out of the hole, "
+                "above the plate (e.g. Go to home)")
+    return None
+
+
+def run_draw(job: dict, update, log, stop) -> None:
+    """Draw strokes through the hole: insert upright, draw with force control along the pen axis, pull out.
+    O_T_EE is set to the pen tip (pen_length_m along the flange z axis)."""
+    import time
+
+    import pylibfranka as plf
+    from ..board import BoardGeometry
+    from ..drawing.strokes import Stroke
+    from .rcm import Hole, RcmGeometry
+    from .rcm_plans import RcmSettings, rcm_strokes_plan
+    from .rcm_runner import Safety, run_rcm_plan
+    b, h = job["board"], job["hole"]
+    board = BoardGeometry(width_mm=b["width_mm"], height_mm=b["height_mm"], margin_mm=b.get("margin_mm", 40.0),
+                          T_base_drawing=np.asarray(b["T_base_drawing"], float), source=b.get("source", ""))
+    normal = None if h.get("normal") is None else np.asarray(h["normal"], float)
+    hole = Hole(centre=np.asarray(h["centre"], float), normal=normal,
+                diameter=h["diameter"], thickness=h["thickness"], fillet=h.get("fillet", 0.0),
+                uncertainty=h.get("uncertainty", 0.0), source=h.get("source", ""))
+    strokes = [Stroke(points=[tuple(p) for p in pts]) for pts in job["strokes"]]
+    rs, safety = RcmSettings(**job.get("settings", {})), Safety(**job.get("safety", {}))
+    L = float(job["pen_length_m"])
+    dry = rs.hover > 0
+
+    update(message="connecting to the robot (FCI)")
+    robot = connect(job["robot_ip"], log)
+    robot.set_cartesian_impedance(CARTESIAN_IMPEDANCE)
+    NE_T_EE = np.eye(4)
+    NE_T_EE[2, 3] = L
+    robot.set_EE(NE_T_EE.reshape(-1, order="F").tolist())                 # O_T_EE = the pen tip
+    try:
+        from .pose_runner import as_T
+        T0 = as_T(robot.read_once().O_T_EE_c)                              # start exactly at the commanded pose
+        geom = RcmGeometry.build(board.T_base_drawing, hole, T0[:3, :3])
+        why = start_check(geom, T0[:3, 3], rs.above_plate)
+        if why:
+            raise RuntimeError("Not starting: " + why + ".")
+        update(message="planning")
+        plan = rcm_strokes_plan(geom, board, strokes, T0[:3, 3], T0[:3, :3], rs)
+        log(f"{job.get('name', 'drawing')}: {len(strokes)} strokes, plan {plan.duration:.1f} s, pen {L * 1000:.1f} mm "
+            f"flange -> tip, " + (f"DRY RUN {rs.hover * 1000:.0f} mm retracted" if dry else f"{rs.push_n:g} N along "
+            f"the pen") + f" | stops: {safety.max_axial_n:g} N axial, {safety.max_lateral_n:g} N lateral, "
+            f"RCM {safety.max_rcm_mm:g} mm | hole {hole.source}")
+        update(message="moving above the hole", force_target=None if dry else rs.push_n,
+               force_stop=safety.max_axial_n, forces=[])
+        forces = []
+
+        def on_status(t, tau, Tm, info):
+            x, y, hgt = board.from_base(Tm[:3, 3])
+            k = info["stroke"]
+            msg = ("stopping" if info["stopping"] else "moving above the hole" if tau < plan.approach_s
+                   else f"stroke {k + 1}/{len(strokes)}" if k >= 0 else "in the hole / below the plate")
+            forces.append((round(t, 3), round(max(info["axial_n"], 0.0), 2)))
+            del forces[:-300]
+            update(progress=min(tau / plan.duration, 1.0), message=msg, stroke_index=max(k, 0) + 1,
+                   tool_xy_mm=(x, y), tool_down=hgt < 0.001, force_n=max(info["axial_n"], 0.0),
+                   lateral_force_n=max(info["lateral_n"], 0.0), rcm_error_mm=info["rcm_mm"], forces=list(forces))
+
+        reason, runlog, limiter = run_rcm_plan(
+            lambda: robot.start_cartesian_pose_control(plf.ControllerMode.CartesianImpedance), plan, stop.is_set,
+            None if dry else rs.push_n, safety, on_status)
+        log("run: " + runlog.summary())
+        if limiter is not None:
+            log(f"force control: mean in contact {limiter.wipe_force_mean:.1f} N (set {rs.push_n:g} N), pen pushed "
+                f"up to {-limiter.z_min * 1000:.1f} mm further / retracted up to {limiter.z_max * 1000:.1f} mm")
+        try:
+            os.makedirs(RUN_DIR, exist_ok=True)
+            path = os.path.join(RUN_DIR, time.strftime("draw-%Y%m%d-%H%M%S.npz"))
+            np.savez(path, c=geom.c, T_board=board.T_base_drawing, reason=reason, **runlog.arrays())
+            log(f"run log saved: {path}")
+        except OSError as exc:
+            log(f"run log not saved: {exc}")
+        state = "done" if reason == "done" else ("stopped" if "user" in reason else "error")
+        update(state=state, tool_down=False, message=reason, **({"progress": 1.0} if state == "done" else {}))
+    finally:
+        robot.set_EE(np.eye(4).reshape(-1, order="F").tolist())
+
+
+JOBS = {"home": run_home, "draw": run_draw}

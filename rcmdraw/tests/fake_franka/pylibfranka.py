@@ -46,6 +46,12 @@ class JointPositions:
         self.motion_finished = False
 
 
+class CartesianPose:
+    def __init__(self, O_T_EE):
+        self.O_T_EE = list(O_T_EE)
+        self.motion_finished = False
+
+
 class _Control:
     def __init__(self, robot):
         self.robot, self.ticks = robot, 0
@@ -82,3 +88,9 @@ class Robot:
 
     def start_joint_position_control(self, mode):
         return _Control(self)
+
+    def set_cartesian_impedance(self, *a):
+        pass
+
+    def set_EE(self, *a):
+        pass

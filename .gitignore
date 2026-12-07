@@ -7,3 +7,4 @@ logs/
 # machine-specific: written by the UI on the lab PC (a git pull must not overwrite them)
 rcmdraw/config/*.local.yaml
 rcmdraw/config/*.bak.yaml
+simulation/.sim_state.json

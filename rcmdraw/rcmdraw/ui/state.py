@@ -15,7 +15,8 @@ ROBOT = ProcessRunner()                  # one robot: one runner for the whole a
 # Widget values that must survive a mode switch: Streamlit drops the state of a keyed widget in a run that does not
 # draw it, so these are assigned to themselves at the start of every run (keep_widget_values).
 PERSIST = ("svg_choice", "diameter_mm", "dx_mm", "dy_mm", "force_n", "speed_mm_s", "lift_mm", "sim_speed",
-           "live_cam", "cam_fps", "he_w", "he_h", "marker_mm", "robot_ip", "log_level", "log_filter", "log_follow")
+           "dry_run", "live_cam", "cam_fps", "he_w", "he_h", "marker_mm", "robot_ip", "log_level", "log_filter",
+           "log_follow")
 
 
 def init() -> None:
@@ -44,6 +45,7 @@ def keep_widget_values() -> None:
 def reload_calibrations() -> None:
     ss = st.session_state
     ss.board, ss.board_error, ss.hole, ss.hole_error = None, None, None, None
+    ss._sim_setup = None
     try:
         ss.board = config.load_board()
         _log.info("board calibration: %s", ss.board.source if ss.board else "none (demo board)")
@@ -62,6 +64,10 @@ def reload_calibrations() -> None:
 def active():
     """(board, hole, demo): the calibrations, or the demo setup if the board or the hole is not calibrated."""
     ss = st.session_state
+    if config.is_sim(ss.get("robot_ip")):                # robot IP "sim": the sim's board and hole
+        if ss.get("_sim_setup") is None:
+            ss._sim_setup = (config.sim_board(), config.sim_hole(ss.setup))
+        return ss._sim_setup[0], ss._sim_setup[1], False
     if ss.board is not None and ss.hole is not None:
         return ss.board, ss.hole, False
     board = ss.board or config.demo_board()

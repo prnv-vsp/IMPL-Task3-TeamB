@@ -68,7 +68,7 @@ class RunStatus:
     tool_xy_mm: tuple[float, float] | None = None   # pen tip on the board (UI frame), for live display
     tool_down: bool = False
     force_n: float | None = None            # along the pen axis
-    lateral_force_n: float | None = None    # across the pen axis (pen touching the hole edge)
+    lateral_force_n: float | None = None    # in the board plane (pen touching the hole edge)
     rcm_error_mm: float | None = None       # distance of the actual pen axis from the hole centre
     log: list[str] = field(default_factory=list)
     forces: list[tuple[float, float]] = field(default_factory=list)   # (robot time s, axial force N)

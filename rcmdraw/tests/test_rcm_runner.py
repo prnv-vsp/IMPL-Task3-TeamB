@@ -1,0 +1,140 @@
+"""The drawing runner through the hole: on a fake arm that follows the commanded pose exactly, with a board that
+pushes back like a spring. The pen axis stays through the hole, the force along the pen settles at the set value,
+and a lateral force, an axis off the hole or a stop request end the run smoothly."""
+import os
+os.environ.setdefault("RCMDRAW_NO_ROBOT", "1")
+import sys
+import unittest
+from pathlib import Path
+
+import numpy as np
+
+sys.path.insert(0, str(Path(__file__).resolve().parent / "fake_franka"))
+
+from rcmdraw.board import BoardGeometry                                   # noqa: E402
+from rcmdraw.drawing.strokes import Stroke                                # noqa: E402
+from rcmdraw.robot.jobs import draw_job, start_check                      # noqa: E402
+from rcmdraw.robot.pose_runner import as_T                                # noqa: E402
+from rcmdraw.robot.rcm import Hole, RcmGeometry                           # noqa: E402
+from rcmdraw.robot.rcm_plans import RcmSettings, rcm_strokes_plan         # noqa: E402
+from rcmdraw.robot.rcm_runner import Safety, run_rcm_plan                 # noqa: E402
+
+K_BOARD = 3000.0            # N/m: the board (and pen) as a spring, about Franka's Cartesian stiffness
+
+
+class _Dur:
+    def to_sec(self):
+        return 0.001
+
+
+class Arm:
+    """Follows the commanded tip pose exactly; the board (z = 0) pushes back along its normal when the tip is below
+    it; `extra(t, T)` adds a force (base frame)."""
+
+    def __init__(self, T0, extra=None, offset=None):
+        self.T, self.t, self.extra, self.offset, self.finished, self.cmds = T0.copy(), 0.0, extra, offset, False, 0
+
+    def readOnce(self):
+        self.t += 0.001
+        T = self.T.copy()
+        if self.offset is not None:
+            T[:3, 3] += self.offset(self.t)
+        F = np.zeros(3)
+        if T[2, 3] < 0:
+            F[2] = K_BOARD * -T[2, 3]
+        if self.extra is not None:
+            F = F + self.extra(self.t, T)
+        s = type("S", (), {})()
+        s.O_T_EE = T.reshape(-1, order="F").tolist()
+        s.O_F_ext_hat_K = list(F) + [0.0, 0.0, 0.0]
+        return s, _Dur()
+
+    def writeOnce(self, cmd):
+        self.T = as_T(cmd.O_T_EE)
+        self.finished = cmd.motion_finished
+        self.cmds += 1
+
+
+def setup(strokes=None, rs=None):
+    T_board = np.eye(4)                                     # board frame = base frame, board at z = 0
+    board = BoardGeometry(width_mm=300, height_mm=300, T_base_drawing=T_board)
+    hole = Hole(centre=np.array([0.15, 0.15, 0.22]), diameter=0.021, thickness=0.005, fillet=0.005)
+    R0 = np.diag([1.0, -1.0, -1.0])                         # pen straight down
+    geom = RcmGeometry.build(T_board, hole, R0)
+    T0 = np.eye(4)
+    T0[:3, :3], T0[:3, 3] = R0, [0.15, 0.15, 0.30]          # tip 75 mm above the plate top, above the hole
+    # board mm: x right, y down from the top-left marker; the hole is above (150, 150)
+    strokes = strokes or [Stroke(points=[(130, 150), (170, 150)]), Stroke(points=[(150, 120), (150, 180)])]
+    rs = rs or RcmSettings(push_n=3.0, speed=0.03)
+    plan = rcm_strokes_plan(geom, board, strokes, T0[:3, 3], R0, rs)
+    return board, hole, geom, T0, plan, rs
+
+
+class RunnerTests(unittest.TestCase):
+    def test_draws_through_the_hole_with_force_along_the_pen(self):
+        board, hole, geom, T0, plan, rs = setup()
+        arm = Arm(T0)
+        reason, log, limiter = run_rcm_plan(lambda: arm, plan, lambda: False, rs.push_n)
+        self.assertEqual(reason, "done")
+        self.assertTrue(arm.finished)
+        a = log.arrays()
+        virtual = a["plan_t"] >= plan.approach_s
+        self.assertLess(a["rcm_mm"][virtual].max(), 1e-6)          # the axis passes the hole centre exactly
+        drawing = a["stroke"] >= 0
+        self.assertGreater(a["axial_n"][drawing].max(), 2.0)
+        # force settles at the set value while drawing (3 N, mean over the contact samples)
+        self.assertAlmostEqual(limiter.wipe_force_mean, rs.push_n, delta=0.8)
+        # ends upright above the plate, out of the hole
+        self.assertGreater(arm.T[2, 3], 0.22 + 0.005 + 0.02)
+        self.assertIsNone(start_check(geom, arm.T[:3, 3], rs.above_plate))
+
+    def test_lateral_force_stops_smoothly(self):
+        board, hole, geom, T0, plan, rs = setup()
+        arm = Arm(T0, extra=lambda t, T: np.array([8.0, 0, 0]) if t > 6.0 else np.zeros(3))
+        reason, log, _ = run_rcm_plan(lambda: arm, plan, lambda: False, rs.push_n, Safety(max_lateral_n=6.0))
+        self.assertIn("SAFETY STOP", reason)
+        self.assertIn("sideways", reason)
+        a = log.arrays()
+        step = np.linalg.norm(np.diff(a["target"], axis=0), axis=1)
+        self.assertLess(step.max(), 0.002)                          # no jump in the commanded pose (10 ms samples)
+        self.assertLess(a["plan_t"][-1], plan.duration)
+
+    def test_axis_off_the_hole_stops(self):
+        board, hole, geom, T0, plan, rs = setup()
+        arm = Arm(T0, offset=lambda t: np.array([0.004, 0, 0]) if t > 5.0 else np.zeros(3))
+        reason, _, _ = run_rcm_plan(lambda: arm, plan, lambda: False, rs.push_n, Safety(max_rcm_mm=2.0))
+        self.assertIn("from the hole centre", reason)
+
+    def test_stop_request(self):
+        board, hole, geom, T0, plan, rs = setup()
+        arm = Arm(T0)
+        reason, log, _ = run_rcm_plan(lambda: arm, plan, lambda: arm.t > 3.0, rs.push_n)
+        self.assertEqual(reason, "stopped by the user")
+        self.assertTrue(arm.finished)
+
+    def test_dry_run_never_touches(self):
+        board, hole, geom, T0, plan, rs = setup(rs=RcmSettings(hover=0.02))
+        arm = Arm(T0)
+        reason, log, limiter = run_rcm_plan(lambda: arm, plan, lambda: False, None)
+        self.assertEqual(reason, "done")
+        self.assertIsNone(limiter)
+        self.assertGreater(log.arrays()["tip"][:, 2].min(), 0.015)
+
+    def test_start_must_be_above_the_plate(self):
+        board, hole, geom, T0, plan, rs = setup()
+        self.assertIsNone(start_check(geom, [0.15, 0.15, 0.30], rs.above_plate))
+        self.assertIn("out of the hole", start_check(geom, [0.15, 0.15, 0.20], rs.above_plate))
+        self.assertIn("out of the hole", start_check(geom, [0.30, 0.0, 0.10], rs.above_plate))
+
+    def test_job_round_trip(self):
+        board, hole, geom, T0, plan, rs = setup()
+        job = draw_job(board, hole, [Stroke(points=[(130, 150), (170, 150)])], rs, 0.33)
+        import json
+        job = json.loads(json.dumps(job))
+        self.assertEqual(job["kind"], "draw")
+        self.assertAlmostEqual(job["hole"]["fillet"], 0.005)
+        self.assertEqual(RcmSettings(**job["settings"]), rs)
+
+
+if __name__ == "__main__":
+    unittest.main()

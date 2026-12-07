@@ -22,6 +22,10 @@ SVG_DIR = ROOT / "svg"
 
 DEMO_HEIGHT_M = 0.220
 
+SIM_IP = "sim"                                          # robot IP that runs the robot jobs on the MuJoCo sim
+SIM_DIR = ROOT.parent / "simulation"
+SIM_PEN_LENGTH = 0.350                                  # flange face -> pen tip in the sim (simulation/config.py)
+
 
 def _mm(v, default=None):
     return default if v is None else float(v) / 1000.0
@@ -99,6 +103,26 @@ def demo_hole(board: BoardGeometry, setup: dict) -> Hole:
     return Hole(centre=c, diameter=_mm(setup["hole"].get("diameter_mm"), 0.021),
                 thickness=_mm(setup["hole"].get("plate_thickness_mm"), 0.0),
                 fillet=_mm(setup["hole"].get("fillet_mm"), 0.0), source="demo (not calibrated)")
+
+
+def is_sim(robot_ip: str) -> bool:
+    return str(robot_ip or "").strip().lower() == SIM_IP
+
+
+def sim_board() -> BoardGeometry:
+    """The sim's board (simulation/calib/board.yaml, same format as a board calibration)."""
+    return BoardGeometry.from_calibration(SIM_DIR / "calib" / "board.yaml")
+
+
+def sim_hole(setup: dict) -> Hole:
+    return Hole.from_yaml(SIM_DIR / "calib" / "hole.yaml", setup)
+
+
+def pen_length(setup: dict, robot_ip: str = "") -> float | None:
+    """Flange face -> pen tip (m): the measured one, the sim's on the sim, else None (not measured yet)."""
+    if is_sim(robot_ip):
+        return SIM_PEN_LENGTH
+    return _mm(setup["pen"].get("length_mm"))
 
 
 def geometry(board: BoardGeometry, hole: Hole, R_start=None) -> RcmGeometry:

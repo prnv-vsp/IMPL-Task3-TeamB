@@ -36,13 +36,35 @@ python3 -m venv .venv && .venv/bin/pip install -r requirements.txt     # once
 
 | Mode | What |
 |---|---|
-| Drawing | Pick or upload an SVG, size (default 150 mm circle, max 200 mm) and shift, motion settings, board preview (EraseBot look: grid, markers, area outside the drawing circle shaded, moves dashed), check against the limits, Simulate (plays the plan back live), Stop; Draw on the robot comes with the robot runner |
+| Drawing | Pick or upload an SVG, size (default 150 mm circle, max 200 mm) and shift, motion settings, board preview (EraseBot look: grid, markers, area outside the drawing circle shaded, moves dashed), check against the limits, Simulate (plays the plan back on the board view), Stop, Draw on the robot (or in the MuJoCo sim) with live RCM error and forces, dry-run toggle |
 | Calibration | Live camera with the detected markers; hand-eye calibration (guide the arm to 15+ views, Add view, Solve, Save); board calibration (camera or YAML); hole calibration (YAML) |
 | Robot | Connection and live pose; home pose: Go to home, Stop, take the current pose or type it; dimensions (circle, hole, shaft, pen length) |
 
 Order at the robot: Robot (connect, home) → Calibration (hand-eye once, then board, hole) → Drawing.
 
 Without board and hole calibration the app uses a demo setup (hole 220 mm above the middle of a 450 x 300 mm board).
+
+## Try it in the MuJoCo sim
+
+```bash
+.venv/bin/pip install -r ../simulation/requirements.txt                # once: mujoco
+.venv/bin/streamlit run app/streamlit_app.py
+```
+
+Robot → Robot IP **`sim`**, then Drawing → **Draw in the MuJoCo sim**. The robot jobs (draw, go to home) run
+unchanged on the sim: the robot process gets `simulation/franka_sim/pylibfranka.py` instead of the real
+pylibfranka, which emulates the FR3's joint and Cartesian pose controllers on the sim's FR3 with the CAD tool and
+hole stand. A viewer opens while a job runs (in real time). Board, hole and pen length (350 mm) are the sim's
+(`simulation/calib`). The arm's pose is kept between jobs (`simulation/.sim_state.json`; delete it to start above
+the hole again).
+
+The drawing job inserts the pen upright through the hole, draws with the force along the pen axis (3 N), pulls it
+out, and stops smoothly when the pen axis is more than 2 mm from the hole centre or a force in the board plane goes
+above 6 N (the tube against the hole edge). Each run is saved to `logs/runs/draw-*.npz` (measured and commanded tip,
+RCM error, forces) for plots.
+
+In the sim a 120 mm drawing runs through; from ~135 mm on the Ø19 tube touches the hole edge (0.17 mm room at
+150 mm, the RCM error while landing is up to ~0.6 mm) and the run stops.
 
 ## Logs and debugging
 

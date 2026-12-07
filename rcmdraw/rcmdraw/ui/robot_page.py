@@ -37,9 +37,17 @@ def _connection() -> None:
     st.subheader("Connection")
     busy = state.ROBOT.status().running
     c = st.columns([2, 1, 1], vertical_alignment="bottom")
-    c[0].text_input("Robot IP", key="robot_ip")
-    c[1].button("Connect", on_click=_connect, type="primary", width="stretch", disabled=busy or MONITOR.running)
+    c[0].text_input("Robot IP", key="robot_ip", help='"sim": the robot jobs run on the MuJoCo sim (simulation/), '
+                                                      "with the sim's board, hole and pen length.")
+    sim = config.is_sim(ss.robot_ip)
+    c[1].button("Connect", on_click=_connect, type="primary", width="stretch",
+                disabled=busy or MONITOR.running or sim)
     c[2].button("Disconnect", on_click=MONITOR.stop, width="stretch", disabled=not MONITOR.running)
+    if sim:
+        st.info("MuJoCo sim: Go to home and Draw run on the sim, a viewer window opens while a job runs. Board, hole "
+                f"and pen length ({config.SIM_PEN_LENGTH * 1000:.0f} mm) are the sim's (simulation/calib). The live "
+                "pose is not shown.")
+        return
     st.caption("Desk: FCI on, brakes open. Connect only reads the pose; it never moves the robot.")
 
     @st.fragment(run_every=0.5 if MONITOR.running else None)
