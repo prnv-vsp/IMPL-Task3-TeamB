@@ -1,0 +1,176 @@
+"""Draw an SVG through the hole from the command line, without the UI: the same plan and the same robot job as the
+Drawing page's Draw button (it runs in the same real-time robot process, rcmdraw.robot.process).
+
+    .venv/bin/python -m rcmdraw.robot.draw_cli 172.16.0.2 --svg svg/circle-100mm.svg --diameter 50 --dry-run 20
+    .venv/bin/python -m rcmdraw.robot.draw_cli 172.16.0.2 --svg svg/circle-100mm.svg --diameter 50
+    .venv/bin/python -m rcmdraw.robot.draw_cli sim --diameter 80          # MuJoCo sim (its own board and hole)
+
+Board, hole and pen come from this PC's calibration files, as in the UI (config/board_calibration.local.yaml,
+config/hole_calibration.local.yaml, config/rcm_setup.local.yaml); --board / --hole use other files. The drawing is
+scaled so its bounding box just fits a circle of --diameter mm around the point below the hole (--dx/--dy shift it).
+It plans first and stops if the plan breaks a limit (circle, hole, flange height); --plan-only stops there.
+Ctrl-C stops the motion smoothly (as the UI's Stop). Close the UI's robot connection first: one FCI client at a time.
+"""
+from __future__ import annotations
+
+import argparse
+import sys
+import time
+from pathlib import Path
+
+import numpy as np
+
+from .. import config
+from ..board import BoardGeometry
+from ..drawing import load_svg, svg_to_strokes
+from ..layout import circle_centre_mm, fit_in_circle, plan_drawing
+from .jobs import draw_job
+from .process import ProcessRunner
+from .rcm import Hole
+from .rcm_plans import RcmSettings
+
+ROOT = Path(__file__).resolve().parents[2]          # rcmdraw/ (svg/, config/)
+
+
+def load_inputs(args, setup):
+    """Board, hole, pen length, pen tip xy: as the UI (the sim's own on "sim")."""
+    if config.is_sim(args.robot_ip):
+        board, hole = config.sim_board(), config.sim_hole(setup)
+    else:
+        bpath = Path(args.board) if args.board else config.board_file()
+        if bpath is None:
+            sys.exit("No board calibration (config/board_calibration.local.yaml): calibrate the board first.")
+        board = BoardGeometry.from_calibration(bpath)
+        hpath = Path(args.hole) if args.hole else config.hole_file()
+        if hpath is None or not hpath.exists():
+            sys.exit("No hole calibration (config/hole_calibration.local.yaml).")
+        hole = Hole.from_yaml(hpath, setup, board)
+    L = args.pen_length / 1000 if args.pen_length and not config.is_sim(args.robot_ip) \
+        else config.pen_length(setup, args.robot_ip)
+    if not L:
+        sys.exit("No pen length (TCP calibration, config/rcm_setup.local.yaml pen.length_mm).")
+    return board, hole, L, config.pen_tip_xy(setup, args.robot_ip)
+
+
+def describe(board, hole, L, pen_xy):
+    T = np.asarray(board.T_base_drawing, float)
+    n = T[:3, 2]
+    x, y, h = board.from_base(hole.centre)
+    print(f"board: {board.source}")
+    print(f"  {board.width_mm:.0f} x {board.height_mm:.0f} mm, {np.degrees(np.arccos(np.clip(n[2], -1, 1))):.2f} deg "
+          f"from horizontal, marker 0 at z {T[2, 3] * 1e3:+.1f} mm")
+    print(f"hole:  {hole.source}")
+    print(f"  centre {np.round(hole.centre, 4).tolist()} m, {h * 1e3:.1f} mm above the board at ({x:.1f}, {y:.1f}) mm,"
+          f" diameter {hole.diameter * 1e3:.1f} mm, plate {hole.thickness * 1e3:.1f} mm, fillet {hole.fillet * 1e3:.1f} mm")
+    print(f"pen:   {L * 1e3:.1f} mm flange -> tip, tip offset ({pen_xy[0] * 1e3:.2f}, {pen_xy[1] * 1e3:.2f}) mm")
+
+
+def follow(runner: ProcessRunner, every_s: float = 0.5) -> str:
+    """Print the job's log and progress until it ends; Ctrl-C = Stop. Returns the final state."""
+    seen, last, stopping = 0, 0.0, False
+    while True:
+        try:
+            s = runner.status()
+            for text in s.log[seen:]:
+                print(f"  | {text}")
+            seen = len(s.log)
+            if not s.running:
+                print(f"{s.state}: {s.message}")
+                return s.state
+            now = time.monotonic()
+            if now - last >= every_s:
+                last = now
+                parts = [f"{s.progress * 100:5.1f} %", s.message]
+                if s.force_n is not None:
+                    parts.append(f"axial {s.force_n:4.1f} N")
+                if s.lateral_force_n is not None:
+                    parts.append(f"lateral {s.lateral_force_n:4.1f} N")
+                if s.rcm_error_mm is not None:
+                    parts.append(f"RCM {s.rcm_error_mm:5.2f} mm")
+                print("  " + " | ".join(parts), flush=True)
+            time.sleep(0.05)
+        except KeyboardInterrupt:
+            if stopping:
+                print("\nstill stopping (the process ends by itself within 5 s)")
+            else:
+                print("\nCtrl-C: stopping smoothly ...")
+                runner.stop()
+                stopping = True
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("robot_ip", nargs="?", default="172.16.0.2", help='robot IP, or "sim" for the MuJoCo sim')
+    ap.add_argument("--svg", default=str(ROOT / "svg" / "circle-100mm.svg"))
+    ap.add_argument("--diameter", type=float, default=50.0,
+                    help="circle around the point below the hole the drawing is scaled into (mm)")
+    ap.add_argument("--dx", type=float, default=0.0, help="shift on the board (mm)")
+    ap.add_argument("--dy", type=float, default=0.0, help="shift on the board (mm)")
+    ap.add_argument("--force", type=float, default=1.0, help="force along the pen while drawing (N)")
+    ap.add_argument("--speed", type=float, default=30.0, help="drawing speed (mm/s)")
+    ap.add_argument("--lift", type=float, default=10.0, help="pen lift between strokes (mm)")
+    ap.add_argument("--dry-run", type=float, metavar="GAP_MM", default=None,
+                    help="dry run: everything GAP_MM further back along the pen, no contact (e.g. 20)")
+    ap.add_argument("--home", action="store_true", help="go to the home pose first")
+    ap.add_argument("--board", help="board calibration file (default: as the UI)")
+    ap.add_argument("--hole", help="hole calibration file (default: as the UI)")
+    ap.add_argument("--pen-length", type=float, metavar="MM",
+                    help="flange -> pen tip (mm) instead of the TCP calibration's (not on the sim)")
+    ap.add_argument("--plan-only", action="store_true", help="plan and check, do not move")
+    ap.add_argument("--yes", action="store_true", help="do not ask before moving")
+    args = ap.parse_args(argv)
+    if args.dry_run is not None and args.dry_run <= 0:
+        sys.exit("--dry-run needs a gap > 0 mm")
+
+    setup = config.load_setup()
+    board, hole, L, pen_xy = load_inputs(args, setup)
+    describe(board, hole, L, pen_xy)
+
+    drawing = load_svg(Path(args.svg).read_bytes())
+    geom = config.geometry(board, hole)
+    placement = fit_in_circle(drawing, circle_centre_mm(board, geom), args.diameter, args.dx, args.dy)
+    strokes = svg_to_strokes(drawing, placement)
+    if not strokes:
+        sys.exit(f"{args.svg}: no strokes to draw")
+    for w in drawing.warnings:
+        print(f"svg: {w}")
+    rs = RcmSettings(push_n=args.force, speed=args.speed / 1000, lift=args.lift / 1000)
+    plan, summary, _ = plan_drawing(board, geom, config.limits(setup), strokes, rs)
+    print(f"plan:  {Path(args.svg).name} in a {args.diameter:g} mm circle: {summary.strokes} strokes, "
+          f"{summary.length_mm:.0f} mm pen down, {summary.duration_s:.1f} s, max tilt {summary.max_tilt_deg:.1f} deg, "
+          f"reaches a {summary.max_circle_mm:.0f} mm circle around the hole")
+    if not summary.ok:
+        print("plan breaks the limits:\n  " + "\n  ".join(summary.problems))
+        sys.exit("not drawing: make --diameter smaller (or check the hole height / diameter)")
+    print("plan OK (circle, hole, flange height)")
+    if args.plan_only:
+        return 0
+
+    name = Path(args.svg).stem
+    if args.dry_run is not None:
+        rs.hover = args.dry_run / 1000
+        what = f"DRY RUN {args.dry_run:g} mm above the board"
+    else:
+        what = f"DRAW with {args.force:g} N along the pen"
+    if not args.yes:
+        print(f"\n{what} on {args.robot_ip}. Keep a hand on the stop; Ctrl-C stops smoothly.")
+        if input("Start? The arm will move. [y/N] ").strip().lower() != "y":
+            print("not started")
+            return 1
+
+    runner = ProcessRunner()
+    if args.home:
+        print("going to the home pose")
+        runner.start({"kind": "home", "robot_ip": args.robot_ip}, name="Go to home")
+        if follow(runner) != "done":
+            sys.exit("not at the home pose: not drawing")
+    job = draw_job(board, hole, strokes, rs, L, name=name, pen_xy=pen_xy)
+    job["robot_ip"], job["sim_reset"] = args.robot_ip, config.is_sim(args.robot_ip) and not args.home
+    print(f"{what}: {name}")
+    runner.start(job, name=f"Draw {name}")
+    state = follow(runner)
+    return 0 if state == "done" else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
