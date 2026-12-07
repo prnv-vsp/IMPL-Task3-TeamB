@@ -111,6 +111,11 @@ def main(argv=None):
     ap.add_argument("--lift", type=float, default=10.0, help="pen lift between strokes (mm)")
     ap.add_argument("--dry-run", type=float, metavar="GAP_MM", default=None,
                     help="dry run: everything GAP_MM further back along the pen, no contact (e.g. 20)")
+    ap.add_argument("--control", choices=("impedance", "position"), default="impedance",
+                    help="impedance (as the UI): Cartesian impedance + force control along the pen; position: the "
+                         "robot's stiff joint impedance controller follows the same poses, no force control")
+    ap.add_argument("--depth", type=float, metavar="MM", default=None,
+                    help="pen target this far into the board while drawing (default: 0.3 impedance, 0.0 position)")
     ap.add_argument("--home", action="store_true", help="go to the home pose first")
     ap.add_argument("--board", help="board calibration file (default: as the UI)")
     ap.add_argument("--hole", help="hole calibration file (default: as the UI)")
@@ -135,6 +140,10 @@ def main(argv=None):
     for w in drawing.warnings:
         print(f"svg: {w}")
     rs = RcmSettings(push_n=args.force, speed=args.speed / 1000, lift=args.lift / 1000)
+    if args.depth is not None:
+        rs.depth = args.depth / 1000
+    elif args.control == "position":
+        rs.depth = 0.0                                  # stiff: no planned push into the board
     plan, summary, _ = plan_drawing(board, geom, config.limits(setup), strokes, rs)
     print(f"plan:  {Path(args.svg).name} in a {args.diameter:g} mm circle: {summary.strokes} strokes, "
           f"{summary.length_mm:.0f} mm pen down, {summary.duration_s:.1f} s, max tilt {summary.max_tilt_deg:.1f} deg, "
@@ -150,6 +159,8 @@ def main(argv=None):
     if args.dry_run is not None:
         rs.hover = args.dry_run / 1000
         what = f"DRY RUN {args.dry_run:g} mm above the board"
+    elif args.control == "position":
+        what = f"DRAW, position control, pen {rs.depth * 1000:.2f} mm into the board (no force control)"
     else:
         what = f"DRAW with {args.force:g} N along the pen"
     if not args.yes:
@@ -164,9 +175,9 @@ def main(argv=None):
         runner.start({"kind": "home", "robot_ip": args.robot_ip}, name="Go to home")
         if follow(runner) != "done":
             sys.exit("not at the home pose: not drawing")
-    job = draw_job(board, hole, strokes, rs, L, name=name, pen_xy=pen_xy)
+    job = draw_job(board, hole, strokes, rs, L, name=name, pen_xy=pen_xy, control=args.control)
     job["robot_ip"], job["sim_reset"] = args.robot_ip, config.is_sim(args.robot_ip) and not args.home
-    print(f"{what}: {name}")
+    print(f"{what} [{args.control} control]: {name}")
     runner.start(job, name=f"Draw {name}")
     state = follow(runner)
     return 0 if state == "done" else 1
