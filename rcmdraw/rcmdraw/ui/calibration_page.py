@@ -48,15 +48,28 @@ def _camera_view() -> None:
             st.caption("Waiting for the first image …")
             return
         markers = handeye.detect(f.image)
-        st.image(annotate(f.image, markers), width="stretch",
+        img = annotate(f.image, markers)
+        ch_text = ""
+        target = _charuco(quiet=True)
+        if target is not None:
+            found = target.detect(f.image)
+            img = target.draw(img, found)
+            ch_text = f" · ChArUco: {len(found[1])}/{target.n_corners} corners"
+            if len(found[1]) >= handeye.MIN_CORNERS and f.K is not None:
+                try:
+                    T, err, _ = target.pose(found, f.K, f.dist)
+                    ch_text += f" at {np.linalg.norm(T[:3, 3]) * 1000:.0f} mm, {err:.2f} px"
+                except ValueError:
+                    pass
+        st.image(img, width="stretch",
                  caption=f"{f.source} · {len(markers)}/4 board markers fully in view: "
-                         + (", ".join(map(str, sorted(markers))) or "none"))
+                         + (", ".join(map(str, sorted(markers))) or "none") + ch_text)
         problem = layout_problem(markers)
         if problem:
             st.error(problem)
         if len(markers) >= handeye.MIN_MARKERS and f.K is not None:
             try:
-                T, err = handeye.target_pose(markers, f.K, f.dist, _points())
+                T, err = handeye.target_pose(markers, f.K, f.dist, _board_points())
                 st.caption(f"Board seen at {np.linalg.norm(T[:3, 3]) * 1000:.0f} mm from the lens, "
                            f"reprojection {err:.2f} px")
             except ValueError:
@@ -65,18 +78,47 @@ def _camera_view() -> None:
 
 
 # ---------------------------------------------------------------- hand-eye
-def _points():
+def _board_points():
+    """The drawing board's 4 markers (sizes from its calibration, else the standard board): for the live caption."""
     ss = st.session_state
-    return handeye.target_points(ss.get("he_w", 450.0), ss.get("he_h", 300.0), ss.marker_mm)
+    b = ss.board
+    return handeye.target_points(b.width_mm if b else 450.0, b.height_mm if b else 300.0, ss.marker_mm)
+
+
+CHARUCO_KEYS = {"he_cx": "squares_x", "he_cy": "squares_y", "he_sq": "square_mm", "he_mk": "marker_mm",
+                "he_dict": "dictionary", "he_legacy": "legacy"}
+
+
+def _charuco_defaults() -> None:
+    """The ChArUco board's sizes: from the setup (camera.charuco), else the lab board."""
+    ss = st.session_state
+    saved = (ss.setup.get("camera") or {}).get("charuco") or {}
+    d = handeye.Charuco()
+    for key, field in CHARUCO_KEYS.items():
+        ss.setdefault(key, saved.get(field, getattr(d, field)))
+
+
+def _charuco(quiet: bool = False) -> handeye.Charuco | None:
+    ss = st.session_state
+    _charuco_defaults()
+    try:
+        t = handeye.Charuco(int(ss.he_cx), int(ss.he_cy), float(ss.he_sq), float(ss.he_mk), ss.he_dict,
+                            bool(ss.he_legacy))
+        t.check()
+        return t
+    except Exception:
+        if quiet:
+            return None
+        raise
 
 
 def _add_view() -> None:
     ss = st.session_state
     try:
-        v = handeye.capture(lambda: MONITOR.raw, lambda: camera.frame(), _points())
+        v = handeye.capture(lambda: MONITOR.raw, lambda: camera.frame(), _charuco())
         ss.he_views.append(v)
         ss.he_result = None
-        state.flash("success", f"View {len(ss.he_views)} added: markers {list(v.markers)}, "
+        state.flash("success", f"View {len(ss.he_views)} added: {len(v.markers)} ChArUco corners, "
                                f"reprojection {v.reproj_px:.2f} px.")
     except Exception as exc:
         state.flash("error", f"View not added: {exc}", exc)
@@ -86,8 +128,8 @@ def _solve() -> None:
     ss = st.session_state
     try:
         ss.he_result = r = handeye.solve(ss.he_views)
-        state.log(f"hand-eye solved ({r.method}, {len(ss.he_views)} views): lens at "
-                  f"{np.round(r.T_flange_camera[:3, 3] * 1000, 2).tolist()} mm, scatter {r.spread_mm:.2f} mm / "
+        state.log(f"hand-eye solved ({r.method}, {len(ss.he_views)} views, ChArUco {_charuco().as_dict()}): lens "
+                  f"at {np.round(r.T_flange_camera[:3, 3] * 1000, 2).tolist()} mm, scatter {r.spread_mm:.2f} mm / "
                   f"{r.spread_deg:.2f}°, per view {np.round(r.per_view_mm, 2).tolist()}; "
                   + "; ".join(r.warnings))
     except Exception as exc:
@@ -96,18 +138,26 @@ def _solve() -> None:
 
 def _save() -> None:
     ss = st.session_state
-    r = ss.he_result
-    handeye.save(r, ss.he_views, ss.setup, config.CONFIG_DIR / "hand_eye.local.yaml")
+    r, target = ss.he_result, _charuco()
+    handeye.save(r, ss.he_views, ss.setup, config.CONFIG_DIR / "hand_eye.local.yaml", target)
+    ss.setup["camera"]["charuco"] = target.as_dict()
     config.save_setup(ss.setup)
-    state.flash("success", f"Flange → camera saved ({len(ss.he_views)} views, board scatter "
+    state.flash("success", f"Flange → camera saved ({len(ss.he_views)} views, target scatter "
                            f"{r.spread_mm:.1f} mm). Calibrate the board again with it.")
+
+
+def _clear_views() -> None:
+    ss = st.session_state
+    ss.he_views.clear()
+    ss.he_result = None
 
 
 def _hand_eye() -> None:
     ss = st.session_state
-    st.markdown("Where the lens sits on the flange. Guide the arm by hand to different views of the board "
-                "(heights, tilts, turns about the camera axis), hold it still, **Add view**. "
-                f"At least {handeye.MIN_VIEWS} views, better {handeye.GOOD_VIEWS}+. Keep the pen out of the hole.")
+    st.markdown("Where the lens sits on the flange, with a **ChArUco board** lying still in the workspace. Guide "
+                "the arm by hand to different views of it (heights, tilts, turns about the camera axis), hold it "
+                f"still, **Add view**. At least {handeye.MIN_VIEWS} views, better {handeye.GOOD_VIEWS}+. Keep the "
+                "pen out of the hole.")
     have = config.T_flange_camera(ss.setup)
     he = ss.setup["camera"].get("hand_eye")
     if have is None:
@@ -115,21 +165,35 @@ def _hand_eye() -> None:
     else:
         st.caption(f"Current: lens at {np.round(have[:3, 3] * 1000, 1).tolist()} mm in the flange frame"
                    + (f" · {he['views']} views, {he['spread_mm']} mm, {he['stamp']}" if he else ""))
-    board = ss.board
-    if "he_w" not in ss:
-        ss.he_w = board.width_mm if board else 450.0
-        ss.he_h = board.height_mm if board else 300.0
-    c = st.columns(3)
-    c[0].number_input("Marker 0→1 (mm)", 50.0, 2000.0, key="he_w", step=1.0,
-                      help="Centre to centre. From the board calibration, or measure it.")
-    c[1].number_input("Marker 0→3 (mm)", 50.0, 2000.0, key="he_h", step=1.0)
-    c[2].number_input("Marker size (mm)", 10.0, 200.0, key="marker_mm", step=1.0)
+    _charuco_defaults()
+    locked = bool(ss.he_views)                       # the views were taken with these sizes
+    with st.expander("ChArUco board", expanded=not locked and not (ss.setup["camera"].get("charuco"))):
+        c = st.columns(3)
+        c[0].number_input("Squares along x", 3, 30, key="he_cx", step=1, disabled=locked)
+        c[1].number_input("Squares along y", 3, 30, key="he_cy", step=1, disabled=locked)
+        c[2].selectbox("Dictionary", handeye.DICTIONARIES, key="he_dict", disabled=locked)
+        c = st.columns(3)
+        c[0].number_input("Square (mm)", 2.0, 300.0, key="he_sq", step=0.1, format="%.2f", disabled=locked,
+                          help="Measured on the print (a printer scales).")
+        c[1].number_input("Marker (mm)", 1.0, 300.0, key="he_mk", step=0.1, format="%.2f", disabled=locked)
+        c[2].toggle("Legacy pattern", key="he_legacy", disabled=locked,
+                    help="Boards from OpenCV < 4.6 or calib.io with 'legacy' ticked (matters for an even number of "
+                         "rows). If no corners are found, try the other setting.")
+        if locked:
+            st.caption("Clear the views to change the board.")
+        try:
+            t = _charuco()
+            st.caption(f"{t.n_corners} inner corners.")
+            if t.dictionary.startswith("DICT_4X4_50"):
+                st.warning("Same dictionary as the drawing board's markers (DICT_4X4_50, ids 0-3): keep the drawing "
+                           "board out of view while calibrating.")
+        except ValueError as exc:
+            st.error(str(exc))
     c = st.columns(3)
     c[0].button("Add view", on_click=_add_view, type="primary", width="stretch", disabled=MONITOR.raw is None)
     c[1].button("Remove last", on_click=lambda: (ss.he_views.pop(), setattr(ss, "he_result", None)),
                 width="stretch", disabled=not ss.he_views)
-    c[2].button("Clear", on_click=lambda: (ss.he_views.clear(), setattr(ss, "he_result", None)),
-                width="stretch", disabled=not ss.he_views)
+    c[2].button("Clear", on_click=_clear_views, width="stretch", disabled=not ss.he_views)
     if ss.he_views:
         rr = handeye.rotation_range_deg(ss.he_views)
         st.caption(f"{len(ss.he_views)} views · orientations differ by up to {rr:.0f}° · reprojection "
@@ -138,10 +202,10 @@ def _hand_eye() -> None:
     r = ss.he_result
     if r is not None:
         st.success(f"Lens at {np.round(r.T_flange_camera[:3, 3] * 1000, 1).tolist()} mm in the flange frame "
-                   f"({r.method}). Board scatter over the views: {r.spread_mm:.1f} mm, {r.spread_deg:.2f}°.")
+                   f"({r.method}). Target scatter over the views: {r.spread_mm:.1f} mm, {r.spread_deg:.2f}°.")
         for w in r.warnings:
             st.warning(w)
-        st.caption("Per view (mm from the mean board position): "
+        st.caption("Per view (mm from the mean target position): "
                    + ", ".join(f"{i + 1}: {d:.1f}" for i, d in enumerate(r.per_view_mm)))
         st.button("Save as flange → camera", on_click=_save, type="primary")
 

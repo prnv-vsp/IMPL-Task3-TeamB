@@ -16,7 +16,7 @@ detection, tool station and gripper.
 | `rcmdraw/robot/rcm_plans.py` | Strokes -> motion plan through the hole: approach, insert upright, strokes, pull out | new |
 | `rcmdraw/robot/playback.py` | "Simulate" in the UI: plays the plan back (no robot, no physics) | new |
 | `rcmdraw/robot/process.py`, `jobs.py` | Robot jobs in their own real-time process (as in EraseBot); job "home": joint move to the home pose | EraseBot, reworked |
-| `rcmdraw/handeye.py` | Hand-eye calibration (flange -> camera) with the board markers as target, OpenCV calibrateHandEye | new |
+| `rcmdraw/handeye.py` | Hand-eye calibration (flange -> camera) with a ChArUco board as target (Calitar print: 10 x 7 squares, 30 / 22 mm, DICT_5X5), OpenCV calibrateHandEye | new |
 | `rcmdraw/camera.py` | The one D435, shared by the live view and the calibrations | new |
 | `rcmdraw/config.py`, `layout.py`, `preview.py` | Setup and calibration files (demo setup without them), placing the SVG in the drawing circle, board preview | new |
 | `rcmdraw/ui/` | The three modes and the shared session state | new |
@@ -37,7 +37,7 @@ python3 -m venv .venv && .venv/bin/pip install -r requirements.txt     # once
 | Mode | What |
 |---|---|
 | Robot | Connection and live pose; home pose: Go to home, Stop, take the current pose or type it; dimensions (circle, hole, shaft, pen length) |
-| Calibration | Live camera with the detected markers; hand-eye calibration (guide the arm to 15+ views, Add view, Solve, Save); board calibration (camera or YAML); hole calibration (YAML) |
+| Calibration | Live camera with the detected markers; hand-eye calibration with the ChArUco board (board sizes in the expander; guide the arm to 15+ views, Add view, Solve, Save); board calibration (camera or YAML); hole calibration (YAML) |
 | Drawing | Pick or upload an SVG, size (default 150 mm circle, max 200 mm) and shift, motion settings, board preview (EraseBot look: grid, markers, area outside the drawing circle shaded, moves dashed), check against the limits, Simulate (the drawing job on the MuJoCo sim, viewer + live board view; without mujoco: playback on the board view), Stop, Draw on the robot (or in the MuJoCo sim) with live RCM error and forces, dry-run toggle |
 
 Order at the robot: Robot (connect, home) → Calibration (hand-eye once, then board, hole) → Drawing.

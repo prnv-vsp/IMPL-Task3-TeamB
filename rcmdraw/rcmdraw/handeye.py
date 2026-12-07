@@ -1,11 +1,12 @@
 """Hand-eye calibration (eye in hand): where the camera's optical frame sits on the flange, T_flange_camera.
 
-Target: the board with its 4 ArUco markers (sizes from the board calibration or measured). The arm is guided by
-hand to several views of the board (different heights, tilts and turns about the camera axis), held still, and a
-view is added each time:
+Target: a ChArUco board (Charuco: chessboard corners, identified by the ArUco markers in the white squares, sub-pixel
+accurate and fine when partly out of view), or the drawing board's 4 ArUco markers (MarkerTarget). The arm is
+guided by hand to several views of the target (different heights, tilts and turns about the camera axis), held
+still, and a view is added each time:
 
     T_base_flange   from the robot state (O_T_EE · F_T_EE⁻¹, independent of the EE set in Desk)
-    T_cam_target    solvePnP on all marker corners in view (target frame = the drawing frame of the board)
+    T_cam_target    solvePnP on the target's points in view
 
     T_base_flange_i · X · T_cam_target_i = T_base_target  (the same for every view)  ->  X = T_flange_camera
 
@@ -28,6 +29,11 @@ from .calibration import EDGE_MARGIN_PX, STILL_RAD, _as_T, _detector
 MIN_VIEWS = 6
 GOOD_VIEWS = 15                      # with ~0.3 px corner noise: ~2 mm error at 6 views, ~0.6 mm at 20 (synthetic)
 MIN_MARKERS = 3                      # per view: enough points for a good pose
+MIN_CORNERS = 8                      # ChArUco corners per view
+DICTIONARIES = ("DICT_4X4_50", "DICT_4X4_100", "DICT_4X4_250", "DICT_4X4_1000", "DICT_5X5_50", "DICT_5X5_100",
+                "DICT_5X5_250", "DICT_5X5_1000", "DICT_6X6_50", "DICT_6X6_100", "DICT_6X6_250", "DICT_6X6_1000",
+                "DICT_7X7_50", "DICT_7X7_100", "DICT_7X7_250", "DICT_7X7_1000", "DICT_ARUCO_ORIGINAL",
+                "DICT_APRILTAG_36h11")
 GOOD_ROTATION_DEG = 30.0             # the views should differ by at least this much in orientation
 
 
@@ -68,6 +74,11 @@ def target_pose(markers: dict[int, np.ndarray], K, dist, points: dict[int, np.nd
         raise ValueError(f"Only {len(ids)} board markers fully in view (need {MIN_MARKERS}).")
     obj = np.concatenate([points[i] for i in ids])
     img = np.concatenate([markers[i] for i in ids])
+    return _pnp(obj, img, K, dist)
+
+
+def _pnp(obj, img, K, dist):
+    """(T_cam_target, mean reprojection error px): solvePnP + Levenberg-Marquardt refinement."""
     K = np.asarray(K, float)
     dist = None if dist is None else np.asarray(dist, float)
     ok, rvec, tvec = cv2.solvePnP(obj, img, K, dist, flags=cv2.SOLVEPNP_ITERATIVE)
@@ -75,10 +86,115 @@ def target_pose(markers: dict[int, np.ndarray], K, dist, points: dict[int, np.nd
         raise ValueError("solvePnP failed.")
     rvec, tvec = cv2.solvePnPRefineLM(obj, img, K, dist, rvec, tvec)
     proj, _ = cv2.projectPoints(obj, rvec, tvec, K, dist)
-    err = float(np.linalg.norm(proj.reshape(-1, 2) - img, axis=1).mean())
+    err = float(np.linalg.norm(proj.reshape(-1, 2) - img.reshape(-1, 2), axis=1).mean())
     T = np.eye(4)
     T[:3, :3], T[:3, 3] = cv2.Rodrigues(rvec)[0], tvec.ravel()
     return T, err
+
+
+# ---------------------------------------------------------------- targets
+@dataclass(frozen=True)
+class Charuco:
+    """A ChArUco board. squares_x / squares_y: squares along x (columns) and y (rows); square / marker: side
+    lengths (mm, measured on the print); legacy: the pattern of OpenCV < 4.6 (boards with an even number of rows
+    printed by older tools, e.g. calib.io with "legacy" ticked). Target frame: OpenCV's board frame (origin at the
+    outer corner of the first square, x along the columns, y along the rows, z into the board). Defaults: the lab's
+    printed board (Calitar, 10 rows x 7 columns, 30 mm squares, 22 mm markers, 5x5 dictionary, first square black)."""
+    squares_x: int = 7
+    squares_y: int = 10
+    square_mm: float = 30.0
+    marker_mm: float = 22.0
+    dictionary: str = "DICT_5X5_100"
+    legacy: bool = False
+
+    def check(self) -> None:
+        if self.squares_x < 3 or self.squares_y < 3:
+            raise ValueError("A ChArUco board needs at least 3 x 3 squares.")
+        if not 0 < self.marker_mm < self.square_mm:
+            raise ValueError("The marker must be smaller than the square.")
+        if self.dictionary not in DICTIONARIES:
+            raise ValueError(f"Unknown ArUco dictionary {self.dictionary!r}.")
+
+    @property
+    def board(self):
+        b = _CHARUCO_CACHE.get(self)
+        if b is None:
+            self.check()
+            d = cv2.aruco.getPredefinedDictionary(getattr(cv2.aruco, self.dictionary))
+            b = cv2.aruco.CharucoBoard((self.squares_x, self.squares_y), self.square_mm / 1000,
+                                       self.marker_mm / 1000, d)
+            b.setLegacyPattern(self.legacy)
+            _CHARUCO_CACHE[self] = (b, cv2.aruco.CharucoDetector(b))
+            b = _CHARUCO_CACHE[self]
+        return b[0]
+
+    @property
+    def detector(self):
+        self.board
+        return _CHARUCO_CACHE[self][1]
+
+    @property
+    def n_corners(self) -> int:
+        return (self.squares_x - 1) * (self.squares_y - 1)
+
+    def detect(self, image_rgb) -> tuple[np.ndarray, np.ndarray]:
+        """(corners N x 2 px, ids N) of the chessboard corners found (sub-pixel)."""
+        gray = cv2.cvtColor(image_rgb, cv2.COLOR_RGB2GRAY)
+        corners, ids, _, _ = self.detector.detectBoard(gray)
+        if ids is None or len(ids) == 0:
+            return np.zeros((0, 2)), np.zeros(0, int)
+        return corners.reshape(-1, 2).astype(float), ids.ravel().astype(int)
+
+    def pose(self, found, K, dist):
+        """(T_cam_target, reprojection px, ids used) from detect()'s result."""
+        corners, ids = found
+        if len(ids) < MIN_CORNERS:
+            raise ValueError(f"Only {len(ids)} ChArUco corners found (need {MIN_CORNERS}).")
+        obj = np.asarray(self.board.getChessboardCorners(), float)[ids]
+        if np.linalg.matrix_rank(obj[:, :2] - obj[:, :2].mean(0), tol=1e-6) < 2:
+            raise ValueError("The ChArUco corners found lie on one line: show more of the board.")
+        T, err = _pnp(obj, corners, K, dist)
+        return T, err, tuple(int(i) for i in ids)
+
+    def draw(self, image_rgb, found):
+        out = image_rgb.copy()
+        corners, ids = found
+        if len(ids):
+            cv2.aruco.drawDetectedCornersCharuco(out, corners.reshape(-1, 1, 2).astype(np.float32),
+                                                 ids.reshape(-1, 1), (255, 0, 120))
+        return out
+
+    def image(self, px_per_square: int = 100, margin_px: int = 0):
+        """The board as an image (to print or to test with)."""
+        size = (self.squares_x * px_per_square + 2 * margin_px, self.squares_y * px_per_square + 2 * margin_px)
+        return self.board.generateImage(size, marginSize=margin_px)
+
+    def as_dict(self) -> dict:
+        return {"squares_x": self.squares_x, "squares_y": self.squares_y, "square_mm": self.square_mm,
+                "marker_mm": self.marker_mm, "dictionary": self.dictionary, "legacy": self.legacy}
+
+
+_CHARUCO_CACHE: dict = {}
+
+
+@dataclass(frozen=True)
+class MarkerTarget:
+    """The drawing board's 4 ArUco markers (target_points)."""
+    points: dict
+
+    def detect(self, image_rgb):
+        return detect(image_rgb)
+
+    def pose(self, found, K, dist):
+        T, err = target_pose(found, K, dist, self.points)
+        return T, err, tuple(sorted(found))
+
+    def __hash__(self):
+        return id(self)
+
+
+def _n(found) -> int:
+    return len(found[1]) if isinstance(found, tuple) else len(found)
 
 
 @dataclass
@@ -90,16 +206,19 @@ class View:
     q: list[float] = field(default_factory=list)
 
 
-def capture(state_reader, frame_reader, points, n_frames: int = 5) -> View:
-    """One view: robot state, a few frames (the pose from the frame with the most markers), state again (must
-    not have moved). state_reader() -> RobotState, frame_reader() -> CameraFrame with K."""
+def capture(state_reader, frame_reader, target, n_frames: int = 5) -> View:
+    """One view: robot state, a few frames (the pose from the frame with the most target points), state again
+    (must not have moved). state_reader() -> RobotState, frame_reader() -> CameraFrame with K. target: a Charuco,
+    a MarkerTarget, or the 4 markers' points (dict, as target_points)."""
+    if isinstance(target, dict):
+        target = MarkerTarget(target)
     s0 = state_reader()
     best = None
     for _ in range(n_frames):
         f = frame_reader()
         if f is not None and f.K is not None:
-            m = detect(f.image)
-            if best is None or len(m) > len(best[1]):
+            m = target.detect(f.image)
+            if best is None or _n(m) > _n(best[1]):
                 best = (f, m)
         time.sleep(0.05)
     s1 = state_reader()
@@ -108,8 +227,8 @@ def capture(state_reader, frame_reader, points, n_frames: int = 5) -> View:
     if best is None:
         raise ValueError("No camera image with intrinsics (needs the D435).")
     f, m = best
-    T_ct, err = target_pose(m, f.K, f.dist, points)
-    return View(flange_pose(s1), T_ct, tuple(sorted(m)), err, list(np.asarray(s1.q, float)))
+    T_ct, err, used = target.pose(m, f.K, f.dist)
+    return View(flange_pose(s1), T_ct, used, err, list(np.asarray(s1.q, float)))
 
 
 def _rot_angle(R) -> float:
@@ -172,12 +291,12 @@ def solve(views: list[View], method: str = "best") -> Result:
     if len(views) < GOOD_VIEWS:
         warnings.append(f"{len(views)} views: {GOOD_VIEWS} or more make the result clearly more accurate.")
     if spread > 3.0:
-        warnings.append(f"The board scatters by up to {spread:.1f} mm over the views: check the board size and "
-                        "marker size, or remove views with a large error.")
+        warnings.append(f"The target scatters by up to {spread:.1f} mm over the views: check its measured sizes "
+                        "(square, marker), or remove views with a large error.")
     return Result(X, spread, float(max(ang)), [float(x) for x in d], rr, name, warnings)
 
 
-def save(result: Result, views: list[View], setup: dict, record: Path) -> None:
+def save(result: Result, views: list[View], setup: dict, record: Path, target=None) -> None:
     """T_flange_camera into the setup (saved by the caller) and all views into `record` (for checking later)."""
     setup.setdefault("camera", {})["T_flange_camera"] = [[float(v) for v in row] for row in result.T_flange_camera]
     setup["camera"]["hand_eye"] = {"stamp": time.strftime("%Y-%m-%d %H:%M:%S"), "views": len(views),
@@ -186,6 +305,7 @@ def save(result: Result, views: list[View], setup: dict, record: Path) -> None:
         "T_flange_camera": setup["camera"]["T_flange_camera"],
         "method": result.method, "spread_mm": result.spread_mm, "spread_deg": result.spread_deg,
         "rotation_range_deg": result.rotation_range_deg, "stamp": setup["camera"]["hand_eye"]["stamp"],
+        "target": target.as_dict() if isinstance(target, Charuco) else "board markers",
         "views": [{"T_base_flange": v.T_base_flange.tolist(), "T_cam_target": v.T_cam_target.tolist(),
                    "markers": list(v.markers), "reproj_px": v.reproj_px, "q": v.q} for v in views],
     }, sort_keys=False))

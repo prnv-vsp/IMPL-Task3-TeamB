@@ -6,7 +6,7 @@ import unittest
 import cv2
 import numpy as np
 
-from rcmdraw.handeye import View, detect, solve, target_points, target_pose
+from rcmdraw.handeye import MIN_CORNERS, Charuco, View, detect, solve, target_points, target_pose
 
 K = np.array([[910.0, 0, 640], [0, 910.0, 360], [0, 0, 1]])
 POINTS = target_points(450, 300, 50)
@@ -96,3 +96,40 @@ class HandEyeTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class CharucoTests(unittest.TestCase):
+    """The ChArUco target: corners found on a rendered board, and the hand-eye solution from its corners."""
+    BOARD = Charuco(squares_x=7, squares_y=10, square_mm=30.0, marker_mm=22.0, dictionary="DICT_5X5_100")   # the lab board
+
+    def test_detects_all_corners_on_a_render(self):
+        rgb = cv2.cvtColor(self.BOARD.image(80, 40), cv2.COLOR_GRAY2RGB)
+        corners, ids = self.BOARD.detect(rgb)
+        self.assertEqual(len(ids), self.BOARD.n_corners)
+        # wrong dictionary or square count: nothing (or too little) to use
+        other = Charuco(squares_x=7, squares_y=10, square_mm=30.0, marker_mm=22.0, dictionary="DICT_6X6_100")
+        self.assertLess(len(other.detect(rgb)[1]), MIN_CORNERS)
+
+    def test_solves_from_charuco_corners(self):
+        rng = np.random.default_rng(1)
+        obj = np.asarray(self.BOARD.board.getChessboardCorners(), float)
+        T_base_target = T_BASE_TARGET
+        centre = T_base_target[:3, 3] + T_base_target[:3, :3] @ obj.mean(0)
+        views = []
+        while len(views) < 25:
+            eye = centre + np.array([rng.uniform(-0.12, 0.12), rng.uniform(-0.12, 0.12), rng.uniform(0.35, 0.55)])
+            T_bc = look_at(eye, centre + rng.normal(0, 0.02, 3), rng.uniform(-0.6, 0.6))
+            T_ct = np.linalg.inv(T_bc) @ T_base_target
+            uv, _ = cv2.projectPoints(obj, cv2.Rodrigues(T_ct[:3, :3])[0], T_ct[:3, 3], K, None)
+            ids = np.arange(len(obj))
+            T_est, err, used = self.BOARD.pose((uv.reshape(-1, 2) + rng.normal(0, 0.2, (len(obj), 2)), ids), K, None)
+            views.append(View(T_bc @ np.linalg.inv(X_TRUE), T_est, used, err))
+        r = solve(views)
+        self.assertLess(np.linalg.norm(r.T_flange_camera[:3, 3] - X_TRUE[:3, 3]) * 1000, 1.5)
+        self.assertLess(r.spread_mm, 3.0)
+
+    def test_rejects_bad_sizes(self):
+        with self.assertRaises(ValueError):
+            Charuco(square_mm=20, marker_mm=25).check()
+        with self.assertRaises(ValueError):
+            self.BOARD.pose((np.zeros((3, 2)), np.arange(3)), K, None)
