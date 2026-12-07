@@ -43,6 +43,9 @@ class RcmSettings:
     press_s: float = 0.3          # s to ramp the force up and down, standing still
     min_move_s: float = 0.6       # s: short moves take at least this long
     hover: float = 0.0            # m: dry run, everything this much more retracted, no contact, no force
+    depth_right: float = 0.0      # extra depth along the pen per metre to the right of the point below the hole
+    depth_up: float = 0.0         #   ... and per metre upwards (board UI frame; 0.01 = 0.1 mm more per 10 mm).
+                                  #   A plane, so the motion stays smooth: corrects a board that is lower on one side
     corner_cut: float = 0.0008    # m: rounded corners pass at most this far from the corner point
     a_lat: float = 0.5            # m/s^2 sideways in a corner arc
     a_tan: float = 0.5            # m/s^2 along the path
@@ -116,7 +119,8 @@ def rcm_strokes_plan(geom: RcmGeometry, board: BoardGeometry, strokes: list[Stro
 
     def V(xy, lift):
         u, v = board.to_drawing(*xy)
-        return np.array([float(u), float(v), lift + rs.hover])
+        extra = rs.depth_right * (float(u) - cu) + rs.depth_up * (float(v) - cv)   # 0 below the hole
+        return np.array([float(u), float(v), lift + rs.hover - extra])
 
     def C(lift):
         return np.array([cu, cv, lift + rs.hover])

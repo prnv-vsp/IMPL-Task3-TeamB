@@ -287,6 +287,21 @@ class ControlModeTests(unittest.TestCase):
         down = P[on, 2] < 1e-4                                   # on the board: the circle, 10 mm round the centre
         self.assertLess(np.abs(r[down] - 0.010).max(), 5e-5)    # 0.3 mm press along the 2.6° tilted pen
 
+    def test_depth_tilt_presses_deeper_top_right_only_smoothly(self):
+        th = np.linspace(0, 2 * np.pi, 6284)
+        circle = [Stroke(points=[(150 + 10 * np.cos(a), 150 - 10 * np.sin(a)) for a in th])]   # UI y down
+        board, hole, geom, T0, plan, rs = setup(strokes=circle, rs=RcmSettings(
+            speed=0.03, depth=0.0, min_jerk_strokes=True, depth_right=0.01, depth_up=0.01))
+        ts = np.arange(0, plan.duration, 0.001)
+        P = np.array([plan(t)[0] for t in ts])
+        down = P[:, 2] < 0.0005
+        on = P[down]
+        tr = on[(on[:, 0] > 0.155) & (on[:, 1] > 0.155)]          # top right in the base frame (board = base, v up)
+        bl = on[(on[:, 0] < 0.145) & (on[:, 1] < 0.145)]
+        self.assertLess(tr[:, 2].min(), -0.00012)                 # ~0.14 mm deeper at 45 deg
+        self.assertGreater(bl[:, 2].min(), 0.0)                   # above the board on the opposite side
+        self.assertLess(np.linalg.norm(np.diff(P, 3, axis=0), axis=1).max() / 0.001 ** 3, 50)
+
     def test_unknown_control_is_refused(self):
         board, hole, geom, T0, plan, rs = setup()
         with self.assertRaises(ValueError):
