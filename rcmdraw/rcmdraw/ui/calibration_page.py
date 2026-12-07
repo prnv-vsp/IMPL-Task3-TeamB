@@ -159,6 +159,41 @@ def _solve() -> None:
         state.flash("error", f"Hand-eye calibration failed: {exc}", exc)
 
 
+def _remove_view(i: int) -> None:
+    """Drop view i; a result there was is solved again from the rest (if enough are left)."""
+    ss = st.session_state
+    had = ss.he_result is not None
+    ss.he_views.pop(i)
+    ss.he_result = None
+    if had and len(ss.he_views) >= handeye.MIN_VIEWS:
+        _solve()
+    state.flash("success", f"View {i + 1} removed, {len(ss.he_views)} left"
+                + (" (solved again)." if ss.he_result is not None else "."))
+
+
+def _views_list() -> None:
+    """Every view in a row: what it saw, how far it sits from the others after Solve, and ✕ to remove it."""
+    ss = st.session_state
+    r = ss.he_result
+    d = r.per_view_mm if r is not None and len(r.per_view_mm) == len(ss.he_views) else None
+    worst = int(np.argmax(d)) if d else -1
+    with st.expander(f"Views ({len(ss.he_views)})", expanded=True):
+        for i, v in enumerate(ss.he_views):
+            dist = np.linalg.norm(v.T_cam_target[:3, 3]) * 1000
+            fl = np.round(v.T_base_flange[:3, 3] * 1000).astype(int).tolist()
+            text = (f"**{i + 1}** · {len(v.markers)} corners · {v.reproj_px:.2f} px · board {dist:.0f} mm from the "
+                    f"lens · flange at {fl} mm")
+            if d is not None:
+                text += f" · **{d[i]:.1f} mm** off the mean"
+                if i == worst and d[i] > max(2 * float(np.median(d)), 2.0):
+                    text += " ⚠ the worst: remove it?"
+            c = st.columns([12, 1], vertical_alignment="center")
+            c[0].markdown(text)
+            c[1].button("✕", key=f"he_rm_{i}", on_click=_remove_view, args=(i,), help=f"Remove view {i + 1}")
+        if d is None:
+            st.caption("After Solve: how far each view puts the board from the mean of all (large = a bad view).")
+
+
 def _save() -> None:
     ss = st.session_state
     r, target = ss.he_result, _charuco()
@@ -221,6 +256,7 @@ def _hand_eye() -> None:
         rr = handeye.rotation_range_deg(ss.he_views)
         st.caption(f"{len(ss.he_views)} views · orientations differ by up to {rr:.0f}° · reprojection "
                    f"{max(v.reproj_px for v in ss.he_views):.2f} px at most")
+        _views_list()
     st.button("Solve", on_click=_solve, disabled=len(ss.he_views) < handeye.MIN_VIEWS)
     r = ss.he_result
     if r is not None:
@@ -228,8 +264,6 @@ def _hand_eye() -> None:
                    f"({r.method}). Target scatter over the views: {r.spread_mm:.1f} mm, {r.spread_deg:.2f}°.")
         for w in r.warnings:
             st.warning(w)
-        st.caption("Per view (mm from the mean target position): "
-                   + ", ".join(f"{i + 1}: {d:.1f}" for i, d in enumerate(r.per_view_mm)))
         st.button("Save as flange → camera", on_click=_save, type="primary")
 
 
