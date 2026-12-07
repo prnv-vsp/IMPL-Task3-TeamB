@@ -48,8 +48,10 @@ class RcmSettings:
     a_tan: float = 0.5            # m/s^2 along the path
     approach_min_s: float = 1.5   # s: the free move from the start pose takes at least this long
     approach_rad_s: float = 0.4   # rad/s: mean turn rate of the free move
-    min_jerk_lines: bool = False  # a stroke of 2 points: one minimum-jerk move (rest to rest, no acceleration
-                                  #   steps) instead of the constant-acceleration ramps of the smooth path
+    min_jerk_strokes: bool = False  # each stroke is one minimum-jerk move along its points (rest to rest, no
+                                    #   acceleration steps) instead of the constant-acceleration ramps of the smooth
+                                    #   path. For a line or a finely sampled smooth curve (e.g. a circle every
+                                    #   0.01 mm), not for corners: the direction would jump there.
 
 
 class RcmPlan:
@@ -132,8 +134,8 @@ def rcm_strokes_plan(geom: RcmGeometry, board: BoardGeometry, strokes: list[Stro
         plan.wait(V(p0, rs.approach), rs.settle_s, stroke=i)
         plan.line(V(p0, rs.approach), V(p0, 0.0), rs.approach_speed, stroke=i)      # lands slowly
         plan.line(V(p0, 0.0), V(p0, d), 1.0, 0.0, push, min_t=rs.press_s, stroke=i)
-        if len(s.points) == 2 and rs.min_jerk_lines:
-            plan.line(V(s.points[0], d), V(s.points[1], d), rs.speed, push, push, min_t=mt, stroke=i)
+        if len(s.points) > 1 and rs.min_jerk_strokes:
+            plan.polyline([V(p, d) for p in s.points], rs.speed, push, push, min_t=mt, stroke=i)
         elif len(s.points) > 1:
             plan.smooth([V(p, d) for p in s.points], rs.speed, push, push, stroke=i,
                         max_cut=rs.corner_cut, a_lat=rs.a_lat, a_tan=rs.a_tan)
