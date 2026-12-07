@@ -101,6 +101,14 @@ class AppTests(unittest.TestCase):
         self.assertEqual(depth.value, 0.0)
         self.assertTrue(at.slider(key="force_n").disabled)
         depth.set_value(0.2).run()
+        at.number_input(key="depth_right").set_value(0.1).run()
+        at.number_input(key="depth_up").set_value(0.1).run()
+        from rcmdraw.ui import drawing_page
+        with mock.patch.object(drawing_page.st, "session_state", at.session_state):
+            rs = drawing_page.settings()
+        self.assertAlmostEqual(rs.depth, 0.0002)
+        self.assertAlmostEqual(rs.depth_right, 0.01)
+        self.assertAlmostEqual(rs.depth_up, 0.01)
         self.assertEqual([e.value for e in at.exception], [])
         self.assertAlmostEqual(at.session_state["depth_mm"], 0.2)
 

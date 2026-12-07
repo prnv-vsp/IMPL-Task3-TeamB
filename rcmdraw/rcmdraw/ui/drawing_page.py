@@ -40,6 +40,8 @@ def defaults() -> None:
     ss.setdefault("dry_gap_mm", DRY_HOVER * 1000)
     ss.setdefault("control", "impedance")
     ss.setdefault("depth_mm", 0.0)
+    ss.setdefault("depth_right", 0.0)
+    ss.setdefault("depth_up", 0.0)
 
 
 def settings() -> RcmSettings:
@@ -47,6 +49,8 @@ def settings() -> RcmSettings:
     rs = RcmSettings(push_n=float(ss.force_n), speed=ss.speed_mm_s / 1000, lift=ss.lift_mm / 1000)
     if ss.get("control") == "position":
         rs.depth = float(ss.depth_mm) / 1000              # stiff, no force control: the pen goes to this depth
+        rs.depth_right = float(ss.depth_right) / 10       # mm per 10 mm -> m per m
+        rs.depth_up = float(ss.depth_up) / 10
     return rs
 
 
@@ -160,6 +164,15 @@ def page() -> None:
                                 help="Position control: how far the pen tip is commanded below the calibrated "
                                      "board. Start at 0 and go up in 0.1 mm steps: the stiff arm turns every 0.1 mm "
                                      f"into force quickly (the run stops at {axial_stop(ss.force_n):g} N).")
+                c1, c2 = st.columns(2)
+                tip = ("Extra depth per 10 mm from the point below the hole, a smooth tilt of the depth (no steps): "
+                       "for a board that is lower on one side, e.g. a circle that does not touch in its top right. "
+                       "Negative: less depth. Add the same amount to 'Pen into the board' so the opposite side "
+                       "still touches.")
+                c1.number_input("Deeper to the right (mm / 10 mm)", -1.0, 1.0, key="depth_right", step=0.05,
+                                disabled=running, help=tip)
+                c2.number_input("Deeper upwards (mm / 10 mm)", -1.0, 1.0, key="depth_up", step=0.05,
+                                disabled=running, help=tip)
             st.slider("Force along the pen (N)", 0.2, 5.0, key="force_n", step=0.1, disabled=running or position,
                       help=(f"Default {DEFAULT_FORCE_N:g} N (the pen is rigid in the tube). The run stops smoothly at "
                            f"{axial_stop(ss.force_n):g} N (3 N above, at least 4 N).") + (
@@ -195,7 +208,9 @@ def _start_job(board, hole, strokes, robot_ip: str, name: str, sim_reset: bool =
         rs.hover = float(ss.dry_gap_mm) / 1000
         name += f" (dry run, {ss.dry_gap_mm:g} mm above the board)"
     if ss.get("control") == "position":
-        name += f" (position control, pen {ss.depth_mm:g} mm in)"
+        name += f" (position control, pen {ss.depth_mm:g} mm in" + (
+            f", +{ss.depth_right:g} right / +{ss.depth_up:g} up per 10 mm" if ss.depth_right or ss.depth_up
+            else "") + ")"
     try:
         job = draw_job(board, hole, strokes, rs, config.pen_length(ss.setup, robot_ip), name=ss.drawing_name,
                        pen_xy=config.pen_tip_xy(ss.setup, robot_ip), control=ss.get("control", "impedance"))

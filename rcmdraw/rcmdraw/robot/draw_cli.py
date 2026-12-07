@@ -182,6 +182,10 @@ def main(argv=None):
                          "robot's stiff joint impedance controller follows the same poses, no force control")
     ap.add_argument("--depth", type=float, metavar="MM", default=None,
                     help="pen target this far into the board while drawing (default: 0.3 impedance, 0.0 position)")
+    ap.add_argument("--depth-right", type=float, default=0.0, metavar="MM_PER_10MM",
+                    help="extra depth per 10 mm to the right of the point below the hole (e.g. 0.1); negative: less")
+    ap.add_argument("--depth-up", type=float, default=0.0, metavar="MM_PER_10MM",
+                    help="extra depth per 10 mm upwards on the board (UI frame: towards the top)")
     ap.add_argument("--home", action="store_true", help="go to the home pose first")
     ap.add_argument("--board", help="board calibration file (default: as the UI)")
     ap.add_argument("--hole", help="hole calibration file (default: as the UI)")
@@ -201,7 +205,8 @@ def main(argv=None):
     describe(board, hole, L, pen_xy)
 
     geom = config.geometry(board, hole)
-    rs = RcmSettings(push_n=args.force, speed=args.speed / 1000, lift=args.lift / 1000)
+    rs = RcmSettings(push_n=args.force, speed=args.speed / 1000, lift=args.lift / 1000,
+                     depth_right=args.depth_right / 10, depth_up=args.depth_up / 10)
     if args.line and args.circle:
         sys.exit("--line or --circle, not both")
     if args.circle:

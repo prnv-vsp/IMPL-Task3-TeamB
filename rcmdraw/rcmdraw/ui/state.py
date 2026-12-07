@@ -16,7 +16,7 @@ ROBOT = ProcessRunner()                  # one robot: one runner for the whole a
 # Widget values that must survive a mode switch: Streamlit drops the state of a keyed widget in a run that does not
 # draw it, so these are assigned to themselves at the start of every run (keep_widget_values).
 PERSIST = ("svg_choice", "diameter_mm", "dx_mm", "dy_mm", "force_n", "speed_mm_s", "lift_mm", "sim_speed",
-           "dry_run", "dry_gap_mm", "control", "depth_mm", "live_cam", "cam_fps", "camera_source", "he_cx", "he_cy", "he_sq", "he_mk", "he_dict",
+           "dry_run", "dry_gap_mm", "control", "depth_mm", "depth_right", "depth_up", "live_cam", "cam_fps", "camera_source", "he_cx", "he_cy", "he_sq", "he_mk", "he_dict",
            "he_legacy", "marker_mm", "robot_ip", "log_level", "log_filter",
            "log_follow")
 
