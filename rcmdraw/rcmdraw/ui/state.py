@@ -15,7 +15,7 @@ ROBOT = ProcessRunner()                  # one robot: one runner for the whole a
 # Widget values that must survive a mode switch: Streamlit drops the state of a keyed widget in a run that does not
 # draw it, so these are assigned to themselves at the start of every run (keep_widget_values).
 PERSIST = ("svg_choice", "diameter_mm", "dx_mm", "dy_mm", "force_n", "speed_mm_s", "lift_mm", "sim_speed",
-           "dry_run", "live_cam", "cam_fps", "he_cx", "he_cy", "he_sq", "he_mk", "he_dict",
+           "dry_run", "live_cam", "cam_fps", "camera_source", "he_cx", "he_cy", "he_sq", "he_mk", "he_dict",
            "he_legacy", "marker_mm", "robot_ip", "log_level", "log_filter",
            "log_follow")
 
@@ -28,6 +28,7 @@ def init() -> None:
         reload_calibrations()
     ss.setdefault("robot_ip", "172.16.0.2")
     ss.setdefault("marker_mm", 50.0)
+    ss.setdefault("camera_source", "auto")
     ss.setdefault("runner", PlaybackRunner())
     ss.setdefault("drawing", None)           # SvgDrawing
     ss.setdefault("drawing_name", "")

@@ -4,7 +4,7 @@ from __future__ import annotations
 import numpy as np
 import streamlit as st
 
-from .. import config
+from .. import camera, config
 from ..robot import home
 from ..robot.pose import MONITOR
 from ..robot.rcm import Hole
@@ -18,6 +18,15 @@ def page() -> None:
         _home()
     with right:
         _dimensions()
+        _camera()
+
+
+# ---------------------------------------------------------------- camera
+def _camera() -> None:
+    st.subheader("Camera")
+    st.selectbox("Camera", list(camera.SOURCES), key="camera_source", format_func=camera.SOURCES.get,
+                 help="Auto uses the D435 when it is plugged in and free, else the simulated camera (it shows the "
+                      "ChArUco board; calibrations from it are refused). Plugging the D435 in switches over by itself.")
 
 
 # ---------------------------------------------------------------- connection

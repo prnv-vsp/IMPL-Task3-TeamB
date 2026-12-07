@@ -28,6 +28,20 @@ def page() -> None:
 
 
 # ---------------------------------------------------------------- camera
+def _frame():
+    """The newest frame from the camera chosen in Robot mode (the simulated one shows the ChArUco board set here)."""
+    return camera.frame(st.session_state.camera_source, target=_charuco(quiet=True))
+
+
+def _real_frame():
+    """A frame for a calibration: only from the D435."""
+    f = _frame()
+    if camera.is_sim(f):
+        raise ValueError("The simulated camera does not follow the robot: plug in the D435 (or pick it in Robot "
+                         "mode) to calibrate.")
+    return f
+
+
 def _camera_view() -> None:
     ss = st.session_state
     c1, c2 = st.columns([1, 1], vertical_alignment="center")
@@ -40,7 +54,7 @@ def _camera_view() -> None:
     @st.fragment(run_every=1.0 / ss.cam_fps if ss.live_cam else None)
     def live():
         try:
-            f = camera.frame()
+            f = _frame()
         except camera.NotAvailable as exc:
             st.info(f"No camera: {exc}")
             return
@@ -61,6 +75,9 @@ def _camera_view() -> None:
                     ch_text += f" at {np.linalg.norm(T[:3, 3]) * 1000:.0f} mm, {err:.2f} px"
                 except ValueError:
                     pass
+        if camera.is_sim(f):
+            st.caption("Simulated camera (no D435 found, or chosen in Robot mode): it does not follow the robot, "
+                       "so it can not be used to calibrate.")
         st.image(img, width="stretch",
                  caption=f"{f.source} · {len(markers)}/4 board markers fully in view: "
                          + (", ".join(map(str, sorted(markers))) or "none") + ch_text)
@@ -115,7 +132,7 @@ def _charuco(quiet: bool = False) -> handeye.Charuco | None:
 def _add_view() -> None:
     ss = st.session_state
     try:
-        v = handeye.capture(lambda: MONITOR.raw, lambda: camera.frame(), _charuco())
+        v = handeye.capture(lambda: MONITOR.raw, _real_frame, _charuco())
         ss.he_views.append(v)
         ss.he_result = None
         state.flash("success", f"View {len(ss.he_views)} added: {len(v.markers)} ChArUco corners, "
@@ -214,7 +231,7 @@ def _hand_eye() -> None:
 def _calibrate_board() -> None:
     ss = st.session_state
     try:
-        cal = calibration.run_on_robot(lambda: MONITOR.raw, lambda: camera.frame(), ss.marker_mm,
+        cal = calibration.run_on_robot(lambda: MONITOR.raw, _real_frame, ss.marker_mm,
                                        T_flange_camera=config.T_flange_camera(ss.setup))
         calibration.save(cal, f"camera (ArUco, D435), RCM-Draw, marker {ss.marker_mm:g} mm")
         state.reload_calibrations()

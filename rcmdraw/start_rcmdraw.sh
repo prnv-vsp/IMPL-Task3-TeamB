@@ -35,15 +35,18 @@ if [ ! -x .venv/bin/streamlit ]; then
     .venv/bin/pip install -q --upgrade pip >>"$LOG" 2>&1
     .venv/bin/pip install -r requirements.txt >>"$LOG" 2>&1 \
         || { tail -15 "$LOG" >&2; fail "Installing the UI requirements failed (last lines of rcmdraw/$LOG above)"; }
-    missing=""
-    for pkg in $(grep -v '^\s*#' requirements-robot.txt | grep -v '^\s*$'); do
-        echo "  optional: $pkg"
-        .venv/bin/pip install "$pkg" >>"$LOG" 2>&1 || missing="$missing $pkg"
-    done
-    if [ -n "$missing" ]; then
-        echo "WARNING: not installed:$missing (see rcmdraw/$LOG). The app starts without them:" >&2
-        echo "  pyrealsense2 = real camera, mujoco = simulation, pylibfranka = real robot." >&2
-    fi
+fi
+# optional packages (camera, sim, robot): every start installs the ones that are missing, also in an older .venv
+missing=""
+for pkg in $(grep -v '^\s*#' requirements-robot.txt | grep -v '^\s*$'); do
+    module="${pkg%%[=<>]*}"
+    .venv/bin/python -c "import $module" 2>/dev/null && continue
+    echo "  installing optional: $pkg"
+    .venv/bin/pip install "$pkg" >>"$LOG" 2>&1 || missing="$missing $pkg"
+done
+if [ -n "$missing" ]; then
+    echo "WARNING: not installed:$missing (see rcmdraw/$LOG). The app starts without them:" >&2
+    echo "  pyrealsense2 = real camera, mujoco = simulation, pylibfranka = real robot." >&2
 fi
 echo "=== $(date) start on port $PORT, code: $CODE" >>"$LOG"
 nohup setsid .venv/bin/streamlit run app/streamlit_app.py --server.port "$PORT" --server.headless true \

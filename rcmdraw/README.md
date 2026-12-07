@@ -29,8 +29,20 @@ detection, tool station and gripper.
 
 ## Start the UI
 
+As in EraseBot: on a fresh PC (e.g. the robot's interface PC) run the setup once. It installs the missing system
+packages (`python3-venv`, `python3-pip`, `git`; asks for sudo only then), creates `.venv`, installs everything, checks
+camera, simulation, robot library and real-time, and creates the double-click launcher `RCMDraw.desktop`:
+
 ```bash
-./start_rcmdraw.sh      # first start: creates .venv, installs requirements (+ optional camera, mujoco, pylibfranka)
+./setup_pc.sh                # again any time; ./setup_pc.sh --fresh rebuilds the .venv
+sudo ./setup_realtime.sh     # robot PC only, once: real-time permissions (then log out and in)
+./make_offline_bundle.sh 3.10   # PC without internet: on a PC with internet, then copy offline_wheels/ over
+```
+
+Then double-click `RCMDraw.desktop` (if Ubuntu asks: right-click, "Allow Launching"), or:
+
+```bash
+./start_rcmdraw.sh      # also installs missing optional packages (camera, mujoco, pylibfranka) on every start
 ./stop_rcmdraw.sh
 ```
 
@@ -45,11 +57,16 @@ python3 -m venv .venv && .venv/bin/pip install -r requirements.txt     # once
 
 | Mode | What |
 |---|---|
-| Robot | Connection and live pose; home pose: Go to home, Stop, take the current pose or type it; dimensions (circle, hole, shaft, pen length) |
+| Robot | Connection and live pose; home pose: Go to home, Stop, take the current pose or type it; dimensions (circle, hole, shaft, pen length); camera (Auto: D435, else simulated; D435 only; simulated) |
 | Calibration | Live camera with the detected markers; hand-eye calibration with the ChArUco board (board sizes in the expander; guide the arm to 15+ views, Add view, Solve, Save); board calibration (camera or YAML); hole calibration (YAML) |
 | Drawing | Pick or upload an SVG, size (default 150 mm circle, max 200 mm) and shift, motion settings, board preview (EraseBot look: grid, markers, area outside the drawing circle shaded, moves dashed), check against the limits, Simulate (the drawing job on the MuJoCo sim, viewer + live board view; without mujoco: playback on the board view), Stop, Draw on the robot (or in the MuJoCo sim) with live RCM error and forces, dry-run toggle |
 
 Order at the robot: Robot (connect, home) → Calibration (hand-eye once, then board, hole) → Drawing.
+
+Camera: as in EraseBot, "Auto" uses the D435 when it is plugged in and free, else a simulated camera that shows the
+ChArUco board (to try the Calibration page without hardware; calibrations from it are refused). Plugging the D435 in
+switches over by itself, and an unplugged D435 is opened again. "No camera: …" says why the D435 does not open
+(pyrealsense2 missing, not plugged in, or another program such as realsense-viewer has it).
 
 Without board and hole calibration the app uses a demo setup (hole 220 mm above the middle of a 450 x 300 mm board).
 
