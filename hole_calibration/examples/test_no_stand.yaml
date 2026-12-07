@@ -1,12 +1,12 @@
-# Test hole for drawing WITHOUT the stand: a virtual hole (RCM point) 220 mm above the middle of the board, as the
-# real stand puts it. The pen still pivots about this point, but nothing is there to touch.
+# Test hole for drawing WITHOUT the stand: a virtual hole (RCM point) 220 mm above the middle of the area the 4 ArUco
+# markers span (the mean of their centres, on the board plane), as the real stand puts it. The pen still pivots about this point, but nothing is there to touch.
 #
 # Load it by hand: Calibration -> Hole -> "Data · save to a file · load from a file" -> Load from a file ->
 # "Use it for this session". It is used until the page is reloaded; then this PC's own hole calibration is used
 # again. Needs the board calibration (the centre is given relative to the board).
 #
 # Format: hole_calibration/README.md (centre relative to the board instead of centre_base_m).
-centre_on_board_mm: middle      # or [x, y]: board mm from the top-left marker, x right, y down
+centre_on_board_mm: middle      # the mean of the 4 marker centres; or [x, y]: board mm from the top-left marker, x right, y down
 height_above_board_mm: 220.0    # centre of the narrowest section above the board
 uncertainty_mm: 0.0
 source: "test without the stand: virtual hole 220 mm above the middle of the board"

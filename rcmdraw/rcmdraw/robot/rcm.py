@@ -144,13 +144,16 @@ class Hole:
                 raise ValueError("This hole file gives the centre relative to the board (centre_on_board_mm): "
                                  "calibrate the board first (Board tab).")
             xy = d["centre_on_board_mm"]
-            x, y = (board.width_mm / 2, board.height_mm / 2) if xy == "middle" else (float(xy[0]), float(xy[1]))
             h = d.get("height_above_board_mm")
             if h is None or float(h) <= 0:
                 raise ValueError("centre_on_board_mm needs height_above_board_mm > 0.")
-            centre = board.to_base(x, y, float(h) / 1000.0)
+            nb = np.asarray(board.T_base_drawing, float)[:3, 2]                # board normal, up
+            if xy == "middle":                  # the middle of the area the 4 markers span (their mean)
+                centre = board.marker_middle_base() + float(h) / 1000.0 * nb
+            else:
+                centre = board.to_base(float(xy[0]), float(xy[1]), float(h) / 1000.0)
             if n is None:
-                n = np.asarray(board.T_base_drawing, float)[:3, 2]          # plate parallel to the board
+                n = nb                                                         # plate parallel to the board
         return cls(centre=centre,
                    normal=_unit(n) if n is not None else None,
                    diameter=mm(d.get("diameter_mm", hole_setup.get("diameter_mm", 21.0))),

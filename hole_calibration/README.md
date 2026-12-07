@@ -14,7 +14,8 @@ Or relative to the board (the app turns it into the base frame with the board ca
 parallel to the board unless `plate_normal_base` is given):
 
 ```yaml
-centre_on_board_mm: middle      # or [x, y]: board mm from the top-left marker, x right, y down
+centre_on_board_mm: middle      # the middle of the 4 markers (mean of their centres); or [x, y]: board mm from
+                                # the top-left marker, x right, y down
 height_above_board_mm: 220.0
 ```
 

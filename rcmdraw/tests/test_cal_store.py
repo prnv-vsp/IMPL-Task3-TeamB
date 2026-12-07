@@ -79,6 +79,12 @@ class CalStoreTests(unittest.TestCase):
         self.cs.apply_manual_board_hole()
         self.assertTrue(np.allclose(self.ss.hole.centre, [0.3 + 0.225, -0.15 + 0.15, 0.01 + 0.22]))
         self.assertTrue(np.allclose(self.ss.hole.normal, [0, 0, 1]))
+        # markers not a rectangle: the hole goes above the mean of their centres, on the board plane
+        mc = {0: [0.3, -0.15, 0.012], 1: [0.75, -0.15, 0.008], 2: [0.76, 0.15, 0.012], 3: [0.27, 0.16, 0.008]}
+        self.ss.board = BoardGeometry(width_mm=450, height_mm=300, T_base_drawing=T, marker_centres_base=mc)
+        self.cs.apply_manual_board_hole()
+        mean = np.mean(list(mc.values()), axis=0)
+        self.assertTrue(np.allclose(self.ss.hole.centre, [mean[0], mean[1], 0.01 + 0.22]))
         self.assertFalse(config.HOLE.exists())                     # session only
 
 

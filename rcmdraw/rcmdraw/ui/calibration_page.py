@@ -466,7 +466,10 @@ def _hole() -> None:
         if ss.board is not None:
             board, geom, _ = state.geometry()
             x, y = board.from_drawing(*geom.centre_uv)
-            st.caption(f"{geom.height * 1000:.1f} mm above the board, above board point ({x:.0f}, {y:.0f}) mm")
+            mx, my, _ = board.from_base(board.marker_middle_base())
+            st.caption(f"{geom.height * 1000:.1f} mm above the board, above board point ({x:.0f}, {y:.0f}) mm · "
+                       f"the middle of the 4 markers is ({mx:.0f}, {my:.0f}) mm, the hole "
+                       f"{np.hypot(x - mx, y - my):.1f} mm from it")
             if h.normal is not None:
                 ang = np.degrees(np.arccos(np.clip(h.normal @ geom.n_board, -1, 1)))
                 st.caption(f"Plate tilted {ang:.1f}° against the board")
