@@ -14,6 +14,7 @@ detection, tool station and gripper.
 | `rcmdraw/robot/pose_runner.py`, `pose.py`, `home.py`, `joint_move.py`, `system.py`, `touch.py` | Cartesian pose control with force limiter, home pose, joint moves, real-time setup, touch calibration | EraseBot |
 | `rcmdraw/robot/rcm.py` | RCM geometry: (u, v, lift) -> tool-tip pose through the hole centre; hole clearance; workspace check (drawing circle, hole, flange above the plate) | new |
 | `rcmdraw/robot/rcm_plans.py` | Strokes -> motion plan through the hole: approach, insert upright, strokes, pull out | new |
+| `rcmdraw/robot/tcp_pivot.py` | Pen length (flange -> tip) by pivoting the tip about a fixed point, as on a UR ("4-point TCP"): hand-guide, record 4+ tilted poses, least squares. Read only: `.venv/bin/python -m rcmdraw.robot.tcp_pivot 172.16.0.2` (`--selftest`, `--save-setup`) | new |
 | `rcmdraw/robot/playback.py` | "Simulate" in the UI: plays the plan back (no robot, no physics) | new |
 | `rcmdraw/robot/process.py`, `jobs.py` | Robot jobs in their own real-time process (as in EraseBot); job "home": joint move to the home pose | EraseBot, reworked |
 | `rcmdraw/handeye.py` | Hand-eye calibration (flange -> camera) with a ChArUco board as target (Calitar print: 10 x 7 squares, 23.6 mm squares, 17.2 mm markers as printed, DICT_5X5), OpenCV calibrateHandEye | new |
@@ -24,7 +25,7 @@ detection, tool station and gripper.
 | `app/`, `.streamlit/` | Streamlit entry point and theme (EraseBot's design) | EraseBot, reworked |
 | `config/rcm_setup.yaml` | Drawing circle, hole and pen dimensions, flange-camera transform (team values); the UI saves to `rcm_setup.local.yaml` (not tracked), which wins | new |
 | `config/robot_home.json` | Home pose (7 joint angles), shared by the team | EraseBot |
-| `config/hole_calibration.yaml` | Hole calibration (from `hole_calibration/`), not there yet | – |
+| `config/*.local.yaml`, `robot_home.local.json` | This PC's calibrations, not tracked, loaded on every start: `rcm_setup.local.yaml` (dimensions, hand-eye, TCP / pen length), `board_calibration.local.yaml`, `hole_calibration.local.yaml`, `hand_eye.local.yaml` / `tcp_pivot_calibration.local.yaml` (the recorded views / poses), `robot_home.local.json` (home pose; without it the team's `robot_home.json`) | – |
 | `svg/` | Sample drawings | EraseBot |
 
 ## Start the UI
@@ -58,7 +59,7 @@ python3 -m venv .venv && .venv/bin/pip install -r requirements.txt     # once
 | Mode | What |
 |---|---|
 | Robot | Connection and live pose; home pose: Go to home, Stop, take the current pose or type it; dimensions (circle, hole, shaft, pen length); camera (Auto: D435, else simulated; D435 only; simulated) |
-| Calibration | Live camera with the detected markers; hand-eye calibration with the ChArUco board (board sizes in the expander; guide the arm to 15+ views, Add view, Solve, Save); board calibration (camera or YAML); hole calibration (YAML) |
+| Calibration | Live camera with the detected markers; hand-eye calibration with the ChArUco board (board sizes in the expander; guide the arm to 15+ views, Add view, Solve, Save); TCP (pen length): tip on one fixed point, hand-guide 4+ tilted poses, Record pose, Save (Yash's pivot method, reads only); board calibration (camera or YAML); hole calibration (YAML) |
 | Drawing | Pick or upload an SVG, size (default 150 mm circle, max 200 mm) and shift, motion settings, board preview (EraseBot look: grid, markers, area outside the drawing circle shaded, moves dashed), check against the limits, Simulate (the drawing job on the MuJoCo sim, viewer + live board view; without mujoco: playback on the board view), Stop, Draw on the robot (or in the MuJoCo sim) with live RCM error and forces, dry-run toggle |
 
 Order at the robot: Robot (connect, home) → Calibration (hand-eye once, then board, hole) → Drawing.
@@ -78,7 +79,7 @@ Without board and hole calibration the app uses a demo setup (hole 220 mm above 
 ```
 
 Drawing → **Simulate**: the drawing job runs on the MuJoCo sim, a viewer window opens (and stays open until you close
-it or simulate again), and the board view shows the drawn line live, as on the real robot. With the robot IP **`sim`**
+it or simulate again) and shows the ink where the pen presses on the board (Pranav's draw.py), and the board view shows the drawn line live, as on the real robot. With the robot IP **`sim`**
 (Robot page) Go to home and Draw on the robot run on the sim too. The robot jobs run unchanged on the sim: the robot process gets `simulation/franka_sim/pylibfranka.py` instead of the real
 pylibfranka, which emulates the FR3's joint and Cartesian pose controllers on the sim's FR3 with the CAD tool and
 hole stand. A viewer opens while a job runs (in real time). Board, hole and pen length (350 mm) are the sim's

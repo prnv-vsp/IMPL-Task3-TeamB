@@ -17,7 +17,8 @@ ROOT = Path(__file__).resolve().parents[1]
 CONFIG_DIR = ROOT / "config"
 SETUP = CONFIG_DIR / "rcm_setup.yaml"                  # team values (tracked, with comments)
 SETUP_LOCAL = CONFIG_DIR / "rcm_setup.local.yaml"      # what the UI saves on this PC (not tracked), wins over SETUP
-HOLE = CONFIG_DIR / "hole_calibration.yaml"
+HOLE = CONFIG_DIR / "hole_calibration.local.yaml"     # this PC's hole calibration (not tracked)
+HOLE_OLD = CONFIG_DIR / "hole_calibration.yaml"       # where it was before (still read if there is no local file)
 SVG_DIR = ROOT / "svg"
 
 DEMO_HEIGHT_M = 0.220
@@ -87,7 +88,8 @@ def T_flange_camera(setup: dict):
 # ---------------------------------------------------------------- calibrations
 def load_hole(setup: dict, path: Path | None = None) -> Hole | None:
     """The hole calibration, or None if there is none yet."""
-    path = path or HOLE
+    if path is None:
+        path = HOLE if HOLE.exists() or not HOLE_OLD.exists() else HOLE_OLD
     if not Path(path).exists():
         return None
     return Hole.from_yaml(path, setup)
@@ -137,6 +139,14 @@ def pen_length(setup: dict, robot_ip: str = "") -> float | None:
     if is_sim(robot_ip):
         return SIM_PEN_LENGTH
     return _mm(setup["pen"].get("length_mm"))
+
+
+def pen_tip_xy(setup: dict, robot_ip: str = "") -> tuple[float, float]:
+    """Pen tip off the flange z axis (m, flange frame x, y), from the TCP calibration; 0 on the sim."""
+    xy = setup["pen"].get("tip_offset_mm")
+    if is_sim(robot_ip) or not xy:
+        return 0.0, 0.0
+    return float(xy[0]) / 1000, float(xy[1]) / 1000
 
 
 def geometry(board: BoardGeometry, hole: Hole, R_start=None) -> RcmGeometry:

@@ -20,7 +20,9 @@ from board import Board
 from hole import Hole, rot_min
 
 _VISUAL = dict(contype=0, conaffinity=0, group=2)
-_CONTACT = dict(friction=[0.3, 0.005, 0.0001], solref=[0.02, 1.5], priority=1)
+# Pen tip on the board: a compliant felt tip (about 2.7 N at 2 mm pressed in), so the contact stays steady while the pen
+# slides under stiff pose tracking; a hard contact chatters (on and off every few ms)
+_CONTACT = dict(friction=[0.3, 0.005, 0.0001], solref=[0.02, 1.0], solimp=[0.0, 0.7, 0.008, 0.5, 2], priority=1)
 _CYL = mujoco.mjtGeom.mjGEOM_CYLINDER
 
 

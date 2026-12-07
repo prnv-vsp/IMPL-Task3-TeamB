@@ -1,4 +1,5 @@
-"""The robot's home pose: 7 joint angles, kept in config/robot_home.json (in the repository, shared by the team).
+"""The robot's home pose: 7 joint angles. Saved on this PC in config/robot_home.local.json (not tracked, loaded on
+every start); without it the team's config/robot_home.json (in the repository), else Franka's ready pose.
 
 Jobs start from and end at home. Set it in the UI (Robot mode): type the angles, or take the robot's current pose.
 """
@@ -10,7 +11,8 @@ from pathlib import Path
 
 import numpy as np
 
-CONFIG = Path(__file__).resolve().parents[2] / "config" / "robot_home.json"
+SHARED = Path(__file__).resolve().parents[2] / "config" / "robot_home.json"
+CONFIG = SHARED.with_name("robot_home.local.json")
 # Franka's "ready" pose (same as impedance_sim/config.py Q_START), in degrees.
 DEFAULT_DEG = [0.0, -45.0, 0.0, -135.0, 0.0, 90.0, 45.0]
 # FR3 joint limits (degrees), from Franka's datasheet.
@@ -38,14 +40,16 @@ def parse(text: str) -> list[float]:
                                                                "0, 90, 45.") from exc
 
 
-def load(path: Path = CONFIG) -> dict:
-    """{"q_deg": [...], "source": ..., "stamp": ...}; Franka's ready pose if there is no file yet."""
-    try:
-        data = json.loads(Path(path).read_text())
-        data["q_deg"] = check(data["q_deg"])
-        return data
-    except (OSError, ValueError, KeyError, TypeError):
-        return {"q_deg": list(DEFAULT_DEG), "source": "Franka ready pose (default)", "stamp": None}
+def load(path: Path | None = None) -> dict:
+    """{"q_deg": [...], "source": ..., "stamp": ...}: this PC's file, else the team's, else Franka's ready pose."""
+    for p in ([path] if path is not None else [CONFIG, SHARED]):
+        try:
+            data = json.loads(Path(p).read_text())
+            data["q_deg"] = check(data["q_deg"])
+            return data
+        except (OSError, ValueError, KeyError, TypeError):
+            continue
+    return {"q_deg": list(DEFAULT_DEG), "source": "Franka ready pose (default)", "stamp": None}
 
 
 def save(q_deg, source: str, path: Path = CONFIG) -> dict:

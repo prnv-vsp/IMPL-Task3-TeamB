@@ -169,7 +169,8 @@ def _start_job(board, hole, strokes, robot_ip: str, name: str, sim_reset: bool =
         rs.hover = DRY_HOVER
         name += " (dry run)"
     try:
-        job = draw_job(board, hole, strokes, rs, config.pen_length(ss.setup, robot_ip), name=ss.drawing_name)
+        job = draw_job(board, hole, strokes, rs, config.pen_length(ss.setup, robot_ip), name=ss.drawing_name,
+                       pen_xy=config.pen_tip_xy(ss.setup, robot_ip))
         job["robot_ip"], job["sim_reset"] = robot_ip, sim_reset
         state.ROBOT.start(job, name=name)
         ss.robot_drawing = True

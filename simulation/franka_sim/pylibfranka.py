@@ -10,6 +10,8 @@ are emulated in torque, as the TASK2 MuJoCo fake did:
                                  null-space spring, gravity and Coriolis compensated, FR3 torque and torque-rate limits
 O_F_ext_hat_K is the exact contact force on the tool (no estimation noise). O_T_EE = flange @ NE_T_EE (set_EE),
 no Franka Hand (Desk: no end effector), so F_T_EE = NE_T_EE. Joint friction is off: the real FR3 compensates it.
+The ink (where the pen tip presses on the board, as in Pranav's draw.py) shows in the viewer and is kept with the
+joints between jobs (SIM_RESET=1 starts on a clean board).
 
 Environment:
   SIM_VIEW=0          no viewer (default: a viewer when there is a display; the sim then runs in real time)
@@ -44,6 +46,9 @@ FAKE = True
 SIM_BACKEND = True
 TAU_RATE_MAX = 1000.0                # Nm/s, FR3 torque rate limit
 STATE_FILE = Path(os.environ.get("SIM_STATE", SIM / ".sim_state.json"))
+INK_STEP = 0.0007                     # m between ink points
+INK_MIN_N = 0.05                      # N: the tip leaves ink when it presses at least this hard
+INK_RGBA = (0.05, 0.1, 0.45, 1.0)
 VIEWER_MARK = SIM / ".sim_viewer"     # pid of the process whose viewer is the current one
 
 
@@ -127,6 +132,8 @@ class World:
         tool_bodies = {self.flange, self.m.body("pen").id}
         self.tool_geoms = {i for i in range(self.m.ngeom) if self.m.geom_bodyid[i] in tool_bodies}
         self.NE_T_EE = np.eye(4)
+        self.pen_tip, self.board_geom = self.m.geom("pen_tip").id, self.m.geom("board").id
+        self.ink, self._down, self._ink_shown = [], False, -1     # ink on the board (as Pranav's draw.py)
         self.t = 0.0
         self.debug = os.environ.get("SIM_DEBUG") == "1"
         self.viewer = None
@@ -152,6 +159,11 @@ class World:
                 q = json.loads(STATE_FILE.read_text())["q"]
             except Exception:
                 q = None
+        if q is not None:
+            try:
+                self.ink = [[np.asarray(p, float) for p in s] for s in json.loads(STATE_FILE.read_text()).get("ink", [])]
+            except Exception:
+                self.ink = []
         if q is None:                                                    # upright, tip 80 mm above the plate
             self.d.qpos[:7] = C.Q_ABOVE_BOARD
             p = self.hole.centre + self.hole.normal * (self.hole.thickness + 0.08)
@@ -163,7 +175,8 @@ class World:
 
     def save(self):
         try:
-            STATE_FILE.write_text(json.dumps({"q": self.d.qpos[:7].tolist()}))
+            STATE_FILE.write_text(json.dumps({"q": self.d.qpos[:7].tolist(),
+                                              "ink": [[p.tolist() for p in s] for s in self.ink]}))
         except OSError:
             pass
 
@@ -205,6 +218,41 @@ class World:
                           f"{np.linalg.norm(f):.1f} N", file=sys.stderr)
         return F
 
+    # ---- ink: where the pen tip presses on the board (Pranav's draw.py), shown in the viewer
+    def _ink(self):
+        f6, push, touch = np.zeros(6), 0.0, None
+        for i in range(self.d.ncon):
+            c = self.d.contact[i]
+            if {c.geom1, c.geom2} == {self.pen_tip, self.board_geom}:
+                mujoco.mj_contactForce(self.m, self.d, i, f6)
+                push = max(push, f6[0])
+                touch = c.pos - self.board.height(c.pos) * self.board.normal      # on the board's surface
+        down = touch is not None and push > INK_MIN_N
+        if down:
+            if not self._down:
+                self.ink.append([])
+            if not self.ink[-1] or np.linalg.norm(touch - self.ink[-1][-1]) > INK_STEP:
+                self.ink[-1].append(touch)
+        self._down = down
+
+    def _show_ink(self):
+        n = sum(len(s) for s in self.ink)
+        if n == self._ink_shown:
+            return
+        scn, lift = self.viewer.user_scn, self.board.normal * 0.0004
+        with self.viewer.lock():
+            scn.ngeom = 0
+            for s in self.ink:
+                for a, b in zip(s[:-1], s[1:]):
+                    if scn.ngeom >= scn.maxgeom:
+                        break
+                    g = scn.geoms[scn.ngeom]
+                    mujoco.mjv_initGeom(g, mujoco.mjtGeom.mjGEOM_CAPSULE, np.zeros(3), np.zeros(3), np.zeros(9),
+                                        np.array(INK_RGBA, np.float32))
+                    mujoco.mjv_connector(g, mujoco.mjtGeom.mjGEOM_CAPSULE, 0.0007, a + lift, b + lift)
+                    scn.ngeom += 1
+        self._ink_shown = n
+
     def state(self, q_d=None, O_T_EE_c=None) -> RobotState:
         s = RobotState()
         s.q = self.d.qpos[:7].tolist()
@@ -228,6 +276,8 @@ class World:
         self.d.ctrl[:7] = np.clip(tau, -C.TAU_MAX, C.TAU_MAX)
         mujoco.mj_step(self.m, self.d)
         self.t += C.DT
+        if int(round(self.t / C.DT)) % 4 == 0:
+            self._ink()
         if self.viewer is not None:
             if self._wall0 is None:
                 self._wall0 = time.perf_counter() - self.t
@@ -236,6 +286,7 @@ class World:
                 time.sleep(ahead)                                        # real time, so the viewer shows it right
             if int(round(self.t / C.DT)) % 16 == 0:
                 if self.viewer.is_running():
+                    self._show_ink()
                     self.viewer.sync()
 
     def close(self):

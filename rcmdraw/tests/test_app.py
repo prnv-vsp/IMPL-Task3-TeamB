@@ -12,6 +12,7 @@ import yaml
 from streamlit.testing.v1 import AppTest
 
 from rcmdraw import calibration, config
+from rcmdraw.robot import home
 from rcmdraw.drawing import load_svg
 from rcmdraw.layout import fit_in_circle
 
@@ -26,7 +27,9 @@ class AppTests(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp())
         patches = [mock.patch.object(config, "SETUP_LOCAL", self.tmp / "rcm_setup.local.yaml"),
-                   mock.patch.object(config, "HOLE", self.tmp / "hole_calibration.yaml"),
+                   mock.patch.object(config, "HOLE", self.tmp / "hole_calibration.local.yaml"),
+                   mock.patch.object(config, "HOLE_OLD", self.tmp / "hole_calibration.yaml"),
+                   mock.patch.object(home, "CONFIG", self.tmp / "robot_home.local.json"),
                    mock.patch.object(calibration, "CONFIG", self.tmp / "board_calibration.local.yaml"),
                    mock.patch.object(calibration, "SHARED_CONFIG", self.tmp / "board_calibration.yaml")]
         for p in patches:

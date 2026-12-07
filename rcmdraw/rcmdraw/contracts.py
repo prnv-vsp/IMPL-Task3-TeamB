@@ -1,7 +1,7 @@
 """Interfaces between the team's parts. The UI only talks to these.
 
     camera ──CameraFrame──► rectify: ArUco ──► board calibration (T_base_drawing)
-    hole calibration ──────────────────────► Hole (RCM point c, plate) ── config/hole_calibration.yaml
+    hole calibration ──────────────────────► Hole (RCM point c, plate) ── config/hole_calibration.local.yaml
     SVG ──► drawing pipeline ──StrokeList (tool "pen")──► RCM motion plan ──► Runner (sim / FR3)
 
 All board positions are in the UI frame (mm, origin top-left, y down), see rcmdraw.board.

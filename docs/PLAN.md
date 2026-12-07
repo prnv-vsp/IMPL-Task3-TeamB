@@ -55,14 +55,16 @@ e.g. joint velocity control with Jc and the Jacobian from libfranka, with feedba
 5. Control: force control along the pen axis (rigid pen: low force, ~2-5 N, low force stop); every tick the
    distance of the actual axis from c and the lateral force are checked, soft stop above the tolerance.
    Plan A: robot's Cartesian pose controller (as in EraseBot). Plan B: own IK with null space + joint control.
-6. Pen touch calibration through the hole: first straight down below c (gives the pen length), then 3-5 tilted
+6. Pen length: done as Yash's pivot TCP calibration (Calibration → TCP: tip on a fixed point, tilted poses, least
+   squares; set_EE is computed from the flange, so the end effector set in Desk does not matter). Alternative, not built:
+   touch calibration through the hole: first straight down below c (gives the pen length), then 3-5 tilted
    touches (board plane as the pen meets it, refined length).
 7. Lean UI: Setup / Drawing / Run.
 8. Sim with the simulation team, then robot: insert/pull out without contact, a line, a circle, a drawing.
 
 ## Interfaces
 
-- Hole calibration -> `rcmdraw/config/hole_calibration.yaml` (see `hole_calibration/README.md`).
+- Hole calibration -> `rcmdraw/config/hole_calibration.local.yaml` (see `hole_calibration/README.md`).
 - Simulation -> pylibfranka-like interface, with the hole plate as a collision object.
 - Camera moved to the flange: the flange-camera transform must be calibrated again.
 

@@ -33,7 +33,7 @@ def connect(ip: str, log):
 
 
 def run_home(job: dict, update, log, stop) -> None:
-    """Joint move to the home pose (config/robot_home.json): the robot's own joint position controller, a slow
+    """Joint move to the home pose (robot/home.py: this PC's, else the team's): the robot's own joint position controller, a slow
     minimum-jerk path, a smooth stop on Stop."""
     import pylibfranka as plf
     from . import home
@@ -80,10 +80,13 @@ CARTESIAN_IMPEDANCE = [3000.0, 3000.0, 3000.0, 300.0, 300.0, 300.0]
 RUN_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "logs", "runs")
 
 
-def draw_job(board, hole, strokes, rs, pen_length: float, safety=None, name: str = "drawing") -> dict:
-    """The JSON job for run_draw from the app's objects (BoardGeometry, Hole, [Stroke], RcmSettings, Safety)."""
+def draw_job(board, hole, strokes, rs, pen_length: float, safety=None, name: str = "drawing",
+             pen_xy=(0.0, 0.0)) -> dict:
+    """The JSON job for run_draw from the app's objects (BoardGeometry, Hole, [Stroke], RcmSettings, Safety).
+    pen_length / pen_xy: flange -> tip in the flange frame (m), from the TCP calibration."""
     from dataclasses import asdict
     return {"kind": "draw", "name": name, "pen_length_m": float(pen_length),
+            "pen_xy_m": [float(pen_xy[0]), float(pen_xy[1])],
             "board": {"width_mm": board.width_mm, "height_mm": board.height_mm, "margin_mm": board.margin_mm,
                       "T_base_drawing": np.asarray(board.T_base_drawing, float).tolist(), "source": board.source},
             "hole": {"centre": np.asarray(hole.centre, float).tolist(),
@@ -104,9 +107,19 @@ def start_check(geom, tip, above_plate: float) -> str | None:
     return None
 
 
+def ne_to_tip(state, F_T_tip) -> np.ndarray:
+    """NE_T_EE for set_EE so that EE = the pen tip: set_EE is relative to the nominal end effector (NE) set in Desk
+    (e.g. the Franka Hand, 103.4 mm), the TCP calibration measures from the flange. F_T_NE = F_T_EE * inv(NE_T_EE)."""
+    from .pose_runner import as_T
+    F_T_EE = as_T(state.F_T_EE)
+    NE_T_EE = as_T(state.NE_T_EE) if hasattr(state, "NE_T_EE") else np.eye(4)
+    F_T_NE = F_T_EE @ np.linalg.inv(NE_T_EE)
+    return np.linalg.inv(F_T_NE) @ np.asarray(F_T_tip, float)
+
+
 def run_draw(job: dict, update, log, stop) -> None:
     """Draw strokes through the hole: insert upright, draw with force control along the pen axis, pull out.
-    O_T_EE is set to the pen tip (pen_length_m along the flange z axis)."""
+    O_T_EE is set to the pen tip (flange -> tip from the job, whatever end effector Desk has set)."""
     import time
 
     import pylibfranka as plf
@@ -131,9 +144,9 @@ def run_draw(job: dict, update, log, stop) -> None:
     update(message="connecting to the robot (FCI)")
     robot = connect(job["robot_ip"], log)
     robot.set_cartesian_impedance(CARTESIAN_IMPEDANCE)
-    NE_T_EE = np.eye(4)
-    NE_T_EE[2, 3] = L
-    robot.set_EE(NE_T_EE.reshape(-1, order="F").tolist())                 # O_T_EE = the pen tip
+    F_T_tip = np.eye(4)
+    F_T_tip[:3, 3] = [*job.get("pen_xy_m", (0.0, 0.0)), L]
+    robot.set_EE(ne_to_tip(robot.read_once(), F_T_tip).reshape(-1, order="F").tolist())   # O_T_EE = the pen tip
     try:
         from .pose_runner import as_T
         T0 = as_T(robot.read_once().O_T_EE_c)                              # start exactly at the commanded pose

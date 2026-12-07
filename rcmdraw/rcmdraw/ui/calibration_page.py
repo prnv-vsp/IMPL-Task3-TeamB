@@ -1,10 +1,14 @@
-"""Calibration mode: live camera, hand-eye calibration (flange -> camera), board calibration, hole calibration."""
+"""Calibration mode: live camera, hand-eye calibration (flange -> camera), TCP (pen tip), board calibration, hole
+calibration."""
 from __future__ import annotations
+
+import time
 
 import numpy as np
 import streamlit as st
 
 from .. import calibration, camera, config, handeye
+from ..robot import tcp_pivot
 from ..robot.pose import MONITOR
 from ..vision.rectify import annotate, layout_problem
 from . import state
@@ -16,9 +20,11 @@ def page() -> None:
     with left:
         _camera_view()
     with right:
-        tab_he, tab_board, tab_hole = st.tabs(["Hand-eye", "Board", "Hole"])
+        tab_he, tab_tcp, tab_board, tab_hole = st.tabs(["Hand-eye", "TCP", "Board", "Hole"])
         with tab_he:
             _hand_eye()
+        with tab_tcp:
+            _tcp()
         with tab_board:
             _board()
         with tab_hole:
@@ -225,6 +231,96 @@ def _hand_eye() -> None:
         st.caption("Per view (mm from the mean target position): "
                    + ", ".join(f"{i + 1}: {d:.1f}" for i, d in enumerate(r.per_view_mm)))
         st.button("Save as flange → camera", on_click=_save, type="primary")
+
+
+# ---------------------------------------------------------------- TCP (pen tip), Yash's pivot method
+TCP_SAMPLES = 6                 # robot states per pose (the monitor reads at 10 Hz: ~0.6 s)
+
+
+def _tcp_record() -> None:
+    ss = st.session_state
+    states, last = [], None
+    end = time.time() + 2.0
+    while len(states) < TCP_SAMPLES and time.time() < end:
+        raw = MONITOR.raw
+        if raw is not None and raw is not last:
+            states.append(raw)
+            last = raw
+        time.sleep(0.02)
+    if len(states) < 2:
+        state.flash("error", "No robot pose: connect the robot in Robot mode.")
+        return
+    R, p, spread = tcp_pivot.pose_from_states(states)
+    if spread * 1000 > tcp_pivot.STILL_MM:
+        state.flash("warning", f"The arm moved {spread * 1000:.1f} mm while recording: hold it still, record again.")
+        return
+    near = [np.degrees(np.arccos(np.clip((np.trace(R.T @ Q) - 1) / 2, -1, 1))) for Q, _ in ss.tcp_poses]
+    ss.tcp_poses.append((R, p))
+    msg = f"Pose {len(ss.tcp_poses)} recorded."
+    if near and min(near) < 5:
+        msg += " Almost the same orientation as an earlier pose (< 5°): tilt it differently for the next one."
+    state.flash("success", msg)
+
+
+def _tcp_solution():
+    ss = st.session_state
+    if len(ss.tcp_poses) < tcp_pivot.MIN_POSES:
+        return None
+    R = np.array([r for r, _ in ss.tcp_poses])
+    p = np.array([q for _, q in ss.tcp_poses])
+    return tcp_pivot.solve_pivot(R, p), R, p
+
+
+def _tcp_save() -> None:
+    ss = st.session_state
+    r, R, p = _tcp_solution()
+    tcp_pivot.save(tcp_pivot.OUT, list(R), list(p), r)
+    tcp_pivot.to_setup(ss.setup, r["t"])
+    config.save_setup(ss.setup)
+    state.reload_calibrations()
+    state.flash("success", f"Pen length {r['t'][2] * 1000:.1f} mm saved (this PC: config/rcm_setup.local.yaml, "
+                           f"loaded on every start). The drawing uses it now.")
+
+
+def _tcp() -> None:
+    ss = st.session_state
+    ss.setdefault("tcp_poses", [])
+    st.markdown("Where the pen tip is (flange → tip), as a UR robot's TCP calibration: put the tip on **one fixed "
+                "sharp point** (e.g. a board corner, a cone), guide the arm by hand so the tip stays on it, and "
+                f"**Record pose** with the tool tilted different ways. At least {tcp_pivot.MIN_POSES} poses, better "
+                "6-8: straight down, then tilted 20-40° towards +x, −x, +y, −y. Only reads the robot pose, never "
+                "moves the arm.")
+    length = ss.setup["pen"].get("length_mm")
+    if length:
+        xy = ss.setup["pen"].get("tip_offset_mm") or [0, 0]
+        st.caption(f"Now: pen length {float(length):.1f} mm, tip {np.hypot(*xy):.2f} mm off the flange axis.")
+    else:
+        st.caption("Not calibrated yet: the drawing on the robot needs the pen length.")
+    c = st.columns(3)
+    c[0].button("Record pose", on_click=_tcp_record, type="primary", width="stretch", disabled=MONITOR.raw is None,
+                help="Hold the arm still: averages ~0.6 s of poses.")
+    c[1].button("Remove last", key="tcp_undo", on_click=lambda: ss.tcp_poses.pop(), width="stretch",
+                disabled=not ss.tcp_poses)
+    c[2].button("Clear", key="tcp_clear", on_click=lambda: ss.tcp_poses.clear(), width="stretch",
+                disabled=not ss.tcp_poses)
+    if MONITOR.raw is None:
+        st.caption("Connect the robot in Robot mode (Desk: FCI on; guiding: the buttons on the wrist).")
+    n = len(ss.tcp_poses)
+    if n and n < tcp_pivot.MIN_POSES:
+        st.caption(f"{n} pose(s): {tcp_pivot.MIN_POSES - n} more to solve.")
+    sol = _tcp_solution()
+    if sol is None:
+        return
+    r, R, _ = sol
+    t, res = r["t"], r["residuals"]
+    st.success(f"Pen length {t[2] * 1000:.1f} mm along the flange axis, tip {np.hypot(t[0], t[1]) * 1000:.2f} mm "
+               f"off it (x {t[0] * 1000:+.2f}, y {t[1] * 1000:+.2f} mm). Tip off the point: RMS "
+               f"{np.sqrt(np.mean(res ** 2)) * 1000:.2f} mm, max {res.max() * 1000:.2f} mm over {n} poses, "
+               f"{tcp_pivot.orientation_spread_deg(R):.0f}° apart.")
+    st.caption("Per pose (mm from the point): " + ", ".join(f"{i + 1}: {e * 1000:.2f}" for i, e in enumerate(res)))
+    for w in tcp_pivot.warnings(r, R):
+        st.warning(w)
+    st.button("Save as pen length", on_click=_tcp_save, type="primary")
 
 
 # ---------------------------------------------------------------- board
