@@ -218,19 +218,31 @@ def run_draw(job: dict, update, log, stop) -> None:
                    trace=[list(s) for s in trace],
                    lateral_force_n=max(info["lateral_n"], 0.0), rcm_error_mm=info["rcm_mm"], forces=list(forces))
 
-        reason, runlog, limiter = run_rcm_plan(
-            lambda: robot.start_cartesian_pose_control(mode), plan, stop.is_set, push, safety, on_status)
+        from .rcm_runner import RunLog
+
+        def save(runlog, reason):
+            try:
+                os.makedirs(RUN_DIR, exist_ok=True)
+                path = os.path.join(RUN_DIR, time.strftime("draw-%Y%m%d-%H%M%S.npz"))
+                np.savez(path, c=geom.c, T_board=board.T_base_drawing, reason=reason, **runlog.arrays())
+                log(f"run log saved: {path}")
+            except OSError as exc:
+                log(f"run log not saved: {exc}")
+
+        runlog = RunLog()
+        try:
+            reason, runlog, limiter = run_rcm_plan(
+                lambda: robot.start_cartesian_pose_control(mode), plan, stop.is_set, push, safety, on_status,
+                runlog=runlog)
+        except Exception as exc:                          # a libfranka error (reflex, discontinuity): keep the log
+            log(f"run (ended by {type(exc).__name__}): " + runlog.summary())
+            save(runlog, f"{type(exc).__name__}: {exc}")
+            raise
         log("run: " + runlog.summary())
         if limiter is not None:
             log(f"force control: mean in contact {limiter.wipe_force_mean:.1f} N (set {rs.push_n:g} N), pen pushed "
                 f"up to {-limiter.z_min * 1000:.1f} mm further / retracted up to {limiter.z_max * 1000:.1f} mm")
-        try:
-            os.makedirs(RUN_DIR, exist_ok=True)
-            path = os.path.join(RUN_DIR, time.strftime("draw-%Y%m%d-%H%M%S.npz"))
-            np.savez(path, c=geom.c, T_board=board.T_base_drawing, reason=reason, **runlog.arrays())
-            log(f"run log saved: {path}")
-        except OSError as exc:
-            log(f"run log not saved: {exc}")
+        save(runlog, reason)
         state = "done" if reason == "done" else ("stopped" if "user" in reason else "error")
         update(state=state, tool_down=False, message=reason, **({"progress": 1.0} if state == "done" else {}))
     finally:
