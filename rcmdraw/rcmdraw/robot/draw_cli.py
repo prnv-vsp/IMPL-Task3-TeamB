@@ -168,8 +168,9 @@ def main(argv=None):
                          "smooth minimum-jerk move (constant pen tilt)")
     ap.add_argument("--angle", type=float, default=0.0, metavar="DEG",
                     help="--line direction / --circle start on the board: 0 = along the board x (marker 0 -> 1), 90 = along y")
-    ap.add_argument("--diameter", type=float, default=50.0,
-                    help="circle around the point below the hole the drawing is scaled into (mm)")
+    ap.add_argument("--diameter", type=float, default=None,
+                    help="circle around the point below the hole the drawing is scaled into (mm); default: the "
+                         "setup's draw_circle.default_mm (100 mm), like the UI")
     ap.add_argument("--dx", type=float, default=0.0, help="shift on the board (mm)")
     ap.add_argument("--dy", type=float, default=0.0, help="shift on the board (mm)")
     ap.add_argument("--force", type=float, default=1.0, help="force along the pen while drawing (N)")
@@ -201,6 +202,8 @@ def main(argv=None):
         sys.exit("--dry-run needs a gap > 0 mm")
 
     setup = config.load_setup()
+    if args.diameter is None:
+        args.diameter = float(setup["draw_circle"]["default_mm"])
     board, hole, L, pen_xy = load_inputs(args, setup)
     describe(board, hole, L, pen_xy)
 

@@ -2,7 +2,7 @@
 # The measured hole position comes from the hole calibration: config/hole_calibration.yaml.
 
 draw_circle:
-  default_mm: 150        # an SVG is scaled to this circle when it is loaded
+  default_mm: 100        # an SVG is scaled to this circle when it is loaded
   max_mm: 200            # hard limit: the pen no longer passes the hole well beyond this
 
 # Dimensions from the CAD (cad/RCM_assembly.STEP, cad/RCM_tool.STEP):
