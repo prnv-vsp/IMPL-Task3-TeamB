@@ -61,6 +61,37 @@ def pin(core: int | None) -> str:
         return f"could not pin to CPU {core}: {exc}"
 
 
+def isolated() -> set[int]:
+    """Cores the kernel keeps free of other processes (isolcpus, set by setup_realtime.sh)."""
+    try:
+        text = (CPU / "isolated").read_text().strip()
+    except OSError:
+        return set()
+    out = set()
+    for part in filter(None, text.split(",")):
+        a, _, b = part.partition("-")
+        out.update(range(int(a), int(b or a) + 1))
+    return out
+
+
+def lock_memory() -> str:
+    """mlockall: all memory of this process stays in RAM, now and later (no page fault stalls the 1 kHz loop).
+    Allowed by `memlock unlimited` (setup_realtime.sh). Returns a line for the job log."""
+    import ctypes
+    import ctypes.util
+    import resource
+    MCL_CURRENT, MCL_FUTURE = 1, 2
+    if resource.getrlimit(resource.RLIMIT_MEMLOCK)[0] != resource.RLIM_INFINITY:   # a limit: later allocations
+        return "memory not locked (memlock limited: sudo ./setup_realtime.sh)"     # could fail -> not at all
+    try:
+        libc = ctypes.CDLL(ctypes.util.find_library("c") or "libc.so.6", use_errno=True)
+        if libc.mlockall(MCL_CURRENT | MCL_FUTURE) == 0:
+            return "memory locked"
+        return f"memory NOT locked ({os.strerror(ctypes.get_errno())}: ulimit -l too small? sudo ./setup_realtime.sh)"
+    except (OSError, AttributeError) as exc:
+        return f"memory NOT locked ({exc})"
+
+
 def report(core: int | None = None) -> tuple[list[str], list[str]]:
     """(facts, warnings) about the real-time setup of this PC, for the UI and the job log."""
     facts, warn = [], []
@@ -74,6 +105,12 @@ def report(core: int | None = None) -> tuple[list[str], list[str]]:
     except (ImportError, OSError):
         rtprio = 0
     facts.append(f"rtprio limit {rtprio}")
+    try:
+        import resource
+        mem = resource.getrlimit(resource.RLIMIT_MEMLOCK)[0]
+        facts.append("memlock " + ("unlimited" if mem == resource.RLIM_INFINITY else f"{mem // 1024} kB"))
+    except (ImportError, OSError):
+        pass
     if rtprio <= 0:
         warn.append("No real-time priority allowed (ulimit -r = 0): run  sudo ./setup_realtime.sh  and log in again.")
     core = pick_core(core) if core is None else core
@@ -82,6 +119,11 @@ def report(core: int | None = None) -> tuple[list[str], list[str]]:
     if gov and gov != "performance":
         warn.append(f"CPU governor on core {core} is '{gov}', not 'performance': the loop can be too slow "
                     "(communication_constraints_violation). Fix for good:  sudo ./setup_realtime.sh")
+    iso = isolated()
+    facts.append(f"isolated cores {sorted(iso) if iso else 'none'}")
+    if core is not None and core not in iso:
+        warn.append(f"Core {core} is not isolated: other processes and interrupts can run on it. "
+                    f"sudo ./setup_realtime.sh {core}, then reboot.")
     fast = fast_cores()
     if core is not None and fast and core not in fast:
         warn.append(f"Core {core} is not one of the fast cores {fast}.")

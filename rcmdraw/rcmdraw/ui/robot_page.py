@@ -1,11 +1,15 @@
-"""Robot mode: connection and live pose, home pose (show, take the current pose, go there), dimensions."""
+"""Robot mode: connection and live pose, home pose (show, take the current pose, go there), the real-time setup of
+this PC (check it, run a setup script), dimensions."""
 from __future__ import annotations
+
+import os
+from pathlib import Path
 
 import numpy as np
 import streamlit as st
 
 from .. import camera, config
-from ..robot import home
+from ..robot import home, rt_setup
 from ..robot.pose import MONITOR, RETRY_S
 from ..robot.rcm import Hole
 from . import state
@@ -16,6 +20,7 @@ def page() -> None:
     with left:
         _connection()
         _home()
+        _realtime()
     with right:
         _dimensions()
         _camera()
@@ -140,6 +145,102 @@ def _home() -> None:
         if busy and not s.running:
             st.rerun()
     progress()
+
+
+# ---------------------------------------------------------------- real-time setup of this PC
+OTHER = "Another script (path) …"
+
+
+def _run_script() -> None:
+    ss = st.session_state
+    path = Path(ss.rt_script_path if ss.rt_script == OTHER else ss.rt_script).expanduser()
+    if not path.is_file():
+        state.flash("error", f"No script at {path}.")
+        return
+    try:
+        rt_setup.RUN.start(path, ss.rt_script_args.split())
+        state.log(f"Real-time setup: running {path} {ss.rt_script_args} as root (pkexec)")
+    except RuntimeError as exc:
+        state.flash("error", str(exc))
+
+
+def _tune(undo: bool = False) -> None:
+    ss = st.session_state
+    args = ["--undo"] if undo else [str(ss.robot_ip).strip(), str(os.getpid())]
+    try:
+        rt_setup.RUN.start(rt_setup.TUNE, args)
+        state.log(f"Real-time setup: tune_realtime.sh {' '.join(args)} as root (pkexec)")
+    except RuntimeError as exc:
+        state.flash("error", str(exc))
+
+
+def _realtime() -> None:
+    ss = st.session_state
+    st.subheader("Real-time setup of this PC")
+    sim = config.is_sim(ss.robot_ip)
+    items = rt_setup.check(robot_ip=None if sim else str(ss.robot_ip).strip())
+    bad = rt_setup.missing(items)
+    st.caption("What the 1 kHz loop needs: a real-time kernel, real-time priority, memory locked, the CPU at full "
+               "speed and never asleep, the network card handing over every packet at once. Lost packets (the "
+               "robot log's 'success' below 1) come from here. Most of it resets at reboot: tune once per session, "
+               "with the robot idle (the network link may drop for a moment).")
+    busy = rt_setup.RUN.running or state.ROBOT.status().running
+    c = st.columns(2)
+    c[0].button("Tune this PC (this session)", on_click=_tune, type="primary", width="stretch", disabled=busy,
+                help="tune_realtime.sh as root (the system's password dialog): governor performance, no CPU sleep "
+                     "states, the robot's network card (rx-usecs 0, EEE off), memlock / rtprio for this app, then a "
+                     "1 kHz ping test. Saves the values from before.")
+    c[1].button("Undo the tuning", on_click=_tune, kwargs={"undo": True}, width="stretch", disabled=busy,
+                help="tune_realtime.sh --undo: the governor, sleep states and network card as before the first "
+                     "tuning of this boot. The app's limits stay until it is restarted.")
+    with st.expander("All needed settings applied" if not bad else f"{len(bad)} needed settings not applied",
+                     expanded=bool(bad)):
+        def rows(opt):
+            return [{"": "✅" if i.ok else "❌" if i.ok is False else "–", "Item": i.name, "Now": i.value,
+                     "To fix": i.hint} for i in items if i.optional == opt]
+        st.dataframe(rows(False), hide_index=True, width="stretch")
+        st.caption("Optional, permanent (setup_realtime.sh, then reboot): a core of its own for the robot process.")
+        st.dataframe(rows(True), hide_index=True, width="stretch")
+        st.button("Check again", key="rt_check_again")
+
+    with st.expander("Run another setup script (root rights)",
+                     expanded=rt_setup.RUN.running or bool(rt_setup.RUN.lines)):
+        names = [str(p) for p in rt_setup.scripts()]
+        ss.setdefault("rt_script", names[0] if names else OTHER)
+        ss.setdefault("rt_script_args", "")
+        ss.setdefault("rt_script_path", "")
+        st.selectbox("Script", names + [OTHER], key="rt_script",
+                     format_func=lambda v: v if v == OTHER else Path(v).name,
+                     help="Scripts next to the app (rcmdraw/*.sh); a colleague's: copy it there or give its path.")
+        if ss.rt_script == OTHER:
+            st.text_input("Path of the script", key="rt_script_path", placeholder="/home/…/setup.sh")
+        st.text_input("Arguments", key="rt_script_args", placeholder="e.g. 2 (the robot core, setup_realtime.sh)")
+        path = Path(ss.rt_script_path if ss.rt_script == OTHER else ss.rt_script).expanduser()
+        if path.is_file():
+            with st.expander(f"What runs as root: {path.name}"):
+                st.code(path.read_text(errors="replace"), language="bash")
+        st.button("Run as root", on_click=_run_script, type="primary", disabled=rt_setup.RUN.running,
+                  help="The system's password dialog asks (pkexec); this app never sees the password. Most "
+                       "settings need a reboot afterwards (the checks above show what is active).")
+
+    @st.fragment(run_every=0.5 if rt_setup.RUN.running else None)
+    def output():
+        run = rt_setup.RUN
+        if not run.script:
+            return
+        if run.running:
+            st.info(f"Running {Path(run.script).name} … (password dialog open?)")
+        elif run.code == 0:
+            st.success(f"{Path(run.script).name}: done. Reboot if it says so; then check again.")
+        else:
+            st.error(f"{Path(run.script).name}: ended with exit code {run.code}.")
+        if run.lines:
+            st.code("\n".join(run.lines[-60:]), language=None)
+        if not run.running and ss.get("rt_was_running"):
+            ss.rt_was_running = False
+            st.rerun()                                     # the checks above: fresh
+        ss.rt_was_running = run.running
+    output()
 
 
 # ---------------------------------------------------------------- dimensions

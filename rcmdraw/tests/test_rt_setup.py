@@ -1,0 +1,102 @@
+"""Real-time setup checks (on a fake file system) and running a setup script through pkexec."""
+import sys
+import tempfile
+import time
+import unittest
+from pathlib import Path
+from unittest import mock
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from rcmdraw.robot import rt_setup  # noqa: E402
+
+
+def fake_pc(root: Path, isolated="2", governors=("performance",) * 4, cmdline="", grub="", irq_cpus=None):
+    cpu = root / "sys" / "devices" / "system" / "cpu"
+    for i, g in enumerate(governors):
+        (cpu / f"cpu{i}" / "cpufreq").mkdir(parents=True)
+        (cpu / f"cpu{i}" / "cpufreq" / "scaling_governor").write_text(g + "\n")
+    (cpu / "isolated").write_text(isolated + "\n")
+    (root / "proc").mkdir()
+    (root / "proc" / "cmdline").write_text(cmdline + "\n")
+    for n, cpus in (irq_cpus or {}).items():                  # IRQ n with a device, allowed on these cores
+        (root / "proc" / "irq" / str(n) / "eth0").mkdir(parents=True)
+        (root / "proc" / "irq" / str(n) / "smp_affinity_list").write_text(cpus + "\n")
+    (root / "etc" / "default").mkdir(parents=True)
+    (root / "etc" / "default" / "grub").write_text(grub)
+
+
+def by_name(items):
+    return {i.name: i for i in items}
+
+
+class CheckTests(unittest.TestCase):
+    def test_a_set_up_pc(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            fake_pc(root, cmdline="BOOT_IMAGE=x quiet isolcpus=2 nohz_full=2 rcu_nocbs=2 irqaffinity=0,1,3",
+                    grub='GRUB_CMDLINE_LINUX_DEFAULT="quiet isolcpus=2 nohz_full=2 rcu_nocbs=2"\n',
+                    irq_cpus={16: "0-1,3", 27: "3"})
+            (root / "etc" / "systemd" / "system" / "multi-user.target.wants").mkdir(parents=True)
+            (root / "etc" / "systemd" / "system" / "multi-user.target.wants" / "cpu-performance.service").touch()
+            items = by_name(rt_setup.check(2, root))
+        self.assertTrue(items["Robot core 2 isolated (isolcpus)"].ok)
+        self.assertTrue(items["CPU governor performance (all cores)"].ok)
+        self.assertTrue(items["Governor kept after reboots (cpu-performance.service)"].ok)
+        self.assertTrue(items["Kernel parameter nohz_full"].ok)
+        self.assertTrue(items["Kernel parameter rcu_nocbs"].ok)
+        self.assertTrue(items["No device interrupts on core 2"].ok)
+        self.assertNotIn("Reboot pending", items)
+
+    def test_a_pc_before_the_reboot(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            fake_pc(root, isolated="", governors=("performance", "powersave", "performance", "performance"),
+                    cmdline="BOOT_IMAGE=x quiet", grub='GRUB_CMDLINE_LINUX_DEFAULT="quiet isolcpus=2"\n',
+                    irq_cpus={16: "0-3", 27: "0"})
+            items = by_name(rt_setup.check(2, root))
+        self.assertFalse(items["Robot core 2 isolated (isolcpus)"].ok)
+        self.assertFalse(items["CPU governor performance (all cores)"].ok)
+        self.assertIn("powersave", items["CPU governor performance (all cores)"].value)
+        self.assertFalse(items["No device interrupts on core 2"].ok)
+        self.assertIn("IRQ 16", items["No device interrupts on core 2"].value)
+        self.assertFalse(items["Reboot pending"].ok)
+
+    def test_cpu_lists(self):
+        self.assertEqual(rt_setup._cpus("0-2,5"), {0, 1, 2, 5})
+        self.assertEqual(rt_setup._cpus(""), set())
+
+
+class ScriptRunTests(unittest.TestCase):
+    def test_runs_through_pkexec_and_collects_the_output(self):
+        with tempfile.TemporaryDirectory() as d:
+            script = Path(d) / "setup.sh"
+            script.write_text("echo one; echo two $1\n")
+            calls = []
+            import subprocess
+            real_popen = subprocess.Popen
+
+            def popen(cmd, **kw):                        # pkexec env SUDO_USER=.. bash <script> args: run it plain
+                calls.append(cmd)
+                return real_popen(cmd[cmd.index("bash"):], **kw)
+            run = rt_setup.ScriptRun()
+            with mock.patch.object(rt_setup.shutil, "which", return_value="/usr/bin/pkexec"), \
+                    mock.patch.object(rt_setup.subprocess, "Popen", side_effect=popen):
+                run.start(script, ["2"])
+                for _ in range(100):
+                    if not run.running:
+                        break
+                    time.sleep(0.02)
+        self.assertEqual(calls[0][:2], ["pkexec", "env"])
+        self.assertTrue(calls[0][2].startswith("SUDO_USER="))
+        self.assertEqual(run.code, 0)
+        self.assertEqual(run.lines, ["one", "two 2"])
+
+    def test_without_pkexec_it_says_what_to_type(self):
+        with mock.patch.object(rt_setup.shutil, "which", return_value=None):
+            with self.assertRaisesRegex(RuntimeError, "sudo bash"):
+                rt_setup.ScriptRun().start(Path("/x/setup.sh"))
+
+
+if __name__ == "__main__":
+    unittest.main()
