@@ -164,5 +164,149 @@ class RunnerTests(unittest.TestCase):
         self.assertEqual(RcmSettings(**job["settings"]), rs)
 
 
+class _ArmWithC(Arm):
+    """Arm + the state fields run_draw reads (commanded pose, F_T_EE, NE_T_EE)."""
+
+    def readOnce(self):
+        s, d = super().readOnce()
+        s.O_T_EE_c = list(s.O_T_EE)
+        return s, d
+
+
+class FakeRobot:
+    """The robot object run_draw gets from connect(): records the impedances set and the controller mode."""
+
+    def __init__(self, T0):
+        self.arm = _ArmWithC(T0)
+        self.mode, self.calls = None, []
+
+    def read_once(self):
+        s, _ = self.arm.readOnce()
+        s.F_T_EE = list(np.eye(4).ravel(order="F"))
+        s.NE_T_EE = list(np.eye(4).ravel(order="F"))
+        return s
+
+    def set_cartesian_impedance(self, K):
+        self.calls.append("cartesian_impedance")
+
+    def set_joint_impedance(self, K):
+        self.calls.append("joint_impedance")
+
+    def set_EE(self, T):
+        pass
+
+    def start_cartesian_pose_control(self, mode):
+        self.mode = mode
+        return self.arm
+
+
+class ControlModeTests(unittest.TestCase):
+    """run_draw: control "position" = the robot's joint impedance controller, no force control along the pen;
+    "impedance" (default, the UI) = Cartesian impedance with force control."""
+
+    def _run(self, control, rs=None):
+        import threading
+        import pylibfranka as plf
+        from rcmdraw.robot import jobs
+        board, hole, geom, T0, plan, rs = setup(rs=rs)
+        job = draw_job(board, hole, [Stroke(points=[(140, 150), (160, 150)])], rs, 0.33, control=control)
+        job["robot_ip"] = "fake"
+        robot, statuses, logs = FakeRobot(T0), [], []
+        old = jobs.connect
+        jobs.connect = lambda ip, log: robot
+        try:
+            jobs.run_draw(job, lambda **kw: statuses.append(kw), logs.append, threading.Event())
+        finally:
+            jobs.connect = old
+        final = [s for s in statuses if "state" in s][-1]
+        return robot, final, logs, plf
+
+    def test_position_control(self):
+        robot, final, logs, plf = self._run("position", RcmSettings(speed=0.03, depth=0.0))
+        self.assertEqual(final["state"], "done", final)
+        self.assertEqual(robot.mode, plf.ControllerMode.JointImpedance)
+        self.assertIn("joint_impedance", robot.calls)
+        self.assertNotIn("cartesian_impedance", robot.calls)
+        self.assertTrue(any("POSITION control" in t and "no force control" in t and "RCM feedback off" in t
+                            for t in logs), logs)
+        self.assertTrue(any("force control: mean" in t for t in logs) is False)
+
+    def test_impedance_control_is_the_default(self):
+        robot, final, logs, plf = self._run("impedance")
+        self.assertEqual(final["state"], "done", final)
+        self.assertEqual(robot.mode, plf.ControllerMode.CartesianImpedance)
+        self.assertIn("cartesian_impedance", robot.calls)
+        self.assertTrue(any("force control: mean" in t for t in logs), logs)
+
+    def test_run_log_saved_when_libfranka_raises(self):
+        import tempfile
+        from rcmdraw.robot import jobs
+        arm_read = _ArmWithC.readOnce
+
+        def failing(self):
+            if self.t > 0.5:
+                raise RuntimeError("Motion finished commanded, but the robot is still moving!")
+            return arm_read(self)
+        _ArmWithC.readOnce = failing
+        old_dir = jobs.RUN_DIR
+        try:
+            with tempfile.TemporaryDirectory() as d:
+                jobs.RUN_DIR = d
+                with self.assertRaises(RuntimeError):
+                    self._run("position", RcmSettings(speed=0.03, depth=0.0))
+                saved = list(Path(d).glob("draw-*.npz"))
+                self.assertEqual(len(saved), 1)
+                a = np.load(saved[0])
+                self.assertIn("RuntimeError: Motion finished", str(a["reason"]))
+                self.assertGreater(len(a["t"]), 10)
+        finally:
+            _ArmWithC.readOnce = arm_read
+            jobs.RUN_DIR = old_dir
+
+    def test_strokes_have_no_acceleration_steps(self):
+        line = [Stroke(points=[(150, 150), (180, 150)])]
+        jerks = []
+        for kw in (dict(stroke_smooth_s=0.0), {}, dict(min_jerk_strokes=True)):
+            board, hole, geom, T0, plan, rs = setup(strokes=line, rs=RcmSettings(speed=0.03, **kw))
+            ts = np.arange(0, plan.duration, 0.001)
+            P = np.array([plan(t)[0] for t in ts])
+            jerks.append(np.abs(np.diff(P, 3, axis=0)).max() / 0.001 ** 3)
+        self.assertGreater(jerks[0], 100)          # constant-acceleration ramps (as before): acceleration steps
+        self.assertLess(jerks[1], 25)              # default: the ramps smoothed over 50 ms
+        self.assertLess(jerks[2], 10)              # one minimum-jerk move
+
+    def test_min_jerk_circle_is_smooth(self):
+        th = np.linspace(0, 2 * np.pi, 6284)
+        circle = [Stroke(points=[(150 + 10 * np.cos(a), 150 + 10 * np.sin(a)) for a in th])]
+        board, hole, geom, T0, plan, rs = setup(strokes=circle, rs=RcmSettings(speed=0.03, min_jerk_strokes=True))
+        ts = np.arange(0, plan.duration, 0.001)
+        P = np.array([plan(t)[0] for t in ts])
+        self.assertLess(np.linalg.norm(np.diff(P, 3, axis=0), axis=1).max() / 0.001 ** 3, 50)
+        on = np.array([k >= 0 for k in map(plan.stroke_at, ts)])
+        r = np.hypot(P[on, 0] - 0.15, P[on, 1] - 0.15)
+        down = P[on, 2] < 1e-4                                   # on the board: the circle, 10 mm round the centre
+        self.assertLess(np.abs(r[down] - 0.010).max(), 5e-5)    # 0.3 mm press along the 2.6° tilted pen
+
+    def test_depth_tilt_presses_deeper_top_right_only_smoothly(self):
+        th = np.linspace(0, 2 * np.pi, 6284)
+        circle = [Stroke(points=[(150 + 10 * np.cos(a), 150 - 10 * np.sin(a)) for a in th])]   # UI y down
+        board, hole, geom, T0, plan, rs = setup(strokes=circle, rs=RcmSettings(
+            speed=0.03, depth=0.0, min_jerk_strokes=True, depth_right=0.01, depth_up=0.01))
+        ts = np.arange(0, plan.duration, 0.001)
+        P = np.array([plan(t)[0] for t in ts])
+        down = P[:, 2] < 0.0005
+        on = P[down]
+        tr = on[(on[:, 0] > 0.155) & (on[:, 1] > 0.155)]          # top right in the base frame (board = base, v up)
+        bl = on[(on[:, 0] < 0.145) & (on[:, 1] < 0.145)]
+        self.assertLess(tr[:, 2].min(), -0.00012)                 # ~0.14 mm deeper at 45 deg
+        self.assertGreater(bl[:, 2].min(), 0.0)                   # above the board on the opposite side
+        self.assertLess(np.linalg.norm(np.diff(P, 3, axis=0), axis=1).max() / 0.001 ** 3, 50)
+
+    def test_unknown_control_is_refused(self):
+        board, hole, geom, T0, plan, rs = setup()
+        with self.assertRaises(ValueError):
+            draw_job(board, hole, [Stroke(points=[(140, 150), (160, 150)])], rs, 0.33, control="admittance")
+
+
 if __name__ == "__main__":
     unittest.main()

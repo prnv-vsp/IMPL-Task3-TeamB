@@ -80,12 +80,19 @@ CARTESIAN_IMPEDANCE = [3000.0, 3000.0, 3000.0, 300.0, 300.0, 300.0]
 RUN_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "logs", "runs")
 
 
+CONTROL_MODES = ("impedance", "position")
+
+
 def draw_job(board, hole, strokes, rs, pen_length: float, safety=None, name: str = "drawing",
-             pen_xy=(0.0, 0.0)) -> dict:
+             pen_xy=(0.0, 0.0), control: str = "impedance") -> dict:
     """The JSON job for run_draw from the app's objects (BoardGeometry, Hole, [Stroke], RcmSettings, Safety).
-    pen_length / pen_xy: flange -> tip in the flange frame (m), from the TCP calibration."""
+    pen_length / pen_xy: flange -> tip in the flange frame (m), from the TCP calibration.
+    control: "impedance" (Cartesian impedance + force control along the pen) or "position" (the robot's joint
+    impedance controller follows the same poses stiffly, no force control: the pen goes to the planned depth)."""
     from dataclasses import asdict
-    return {"kind": "draw", "name": name, "pen_length_m": float(pen_length),
+    if control not in CONTROL_MODES:
+        raise ValueError(f"control must be one of {CONTROL_MODES}, not {control!r}")
+    return {"kind": "draw", "name": name, "pen_length_m": float(pen_length), "control": control,
             "pen_xy_m": [float(pen_xy[0]), float(pen_xy[1])],
             "board": {"width_mm": board.width_mm, "height_mm": board.height_mm, "margin_mm": board.margin_mm,
                       "T_base_drawing": np.asarray(board.T_base_drawing, float).tolist(), "source": board.source},
@@ -142,12 +149,24 @@ def run_draw(job: dict, update, log, stop) -> None:
     strokes = [Stroke(points=[tuple(p) for p in pts]) for pts in job["strokes"]]
     rs = RcmSettings(**job.get("settings", {}))
     safety = Safety(**job["safety"]) if job.get("safety") else Safety(max_axial_n=axial_stop(rs.push_n))
+    if job.get("control") == "position" and not job.get("safety"):
+        safety.rcm_gain = 0.0        # the stiff joint controller holds the axis; the feedback would oscillate
     L = float(job["pen_length_m"])
     dry = rs.hover > 0
+    control = job.get("control", "impedance")
+    if control not in CONTROL_MODES:
+        raise ValueError(f"Unknown control {control!r} (one of {CONTROL_MODES}).")
+    position = control == "position"
+    push = None if dry or position else rs.push_n          # position control: no force control along the pen
 
     update(message="connecting to the robot (FCI)")
     robot = connect(job["robot_ip"], log)
-    robot.set_cartesian_impedance(CARTESIAN_IMPEDANCE)
+    if position:
+        robot.set_joint_impedance(JOINT_IMPEDANCE)
+        mode = plf.ControllerMode.JointImpedance           # Cartesian poses, the robot's IK + joint controller
+    else:
+        robot.set_cartesian_impedance(CARTESIAN_IMPEDANCE)
+        mode = plf.ControllerMode.CartesianImpedance
     F_T_tip = np.eye(4)
     F_T_tip[:3, 3] = [*job.get("pen_xy_m", (0.0, 0.0)), L]
     robot.set_EE(ne_to_tip(robot.read_once(), F_T_tip).reshape(-1, order="F").tolist())   # O_T_EE = the pen tip
@@ -173,10 +192,12 @@ def run_draw(job: dict, update, log, stop) -> None:
         update(message="planning")
         plan = rcm_strokes_plan(geom, board, strokes, T0[:3, 3], T0[:3, :3], rs)
         log(f"{job.get('name', 'drawing')}: {len(strokes)} strokes, plan {plan.duration:.1f} s, pen {L * 1000:.1f} mm "
-            f"flange -> tip, " + (f"DRY RUN {rs.hover * 1000:.0f} mm retracted" if dry else f"{rs.push_n:g} N along "
-            f"the pen") + f" | stops: {safety.max_axial_n:g} N axial, {safety.max_lateral_n:g} N lateral, "
+            f"flange -> tip, " + ("POSITION control (joint impedance), " if position else "impedance control, ")
+            + ("RCM feedback off, " if safety.rcm_gain <= 0 else "")
+            + (f"DRY RUN {rs.hover * 1000:.0f} mm retracted" if dry else f"{rs.push_n:g} N along the pen" if push
+               else f"no force control, pen {rs.depth * 1000:.2f} mm into the board") + f" | stops: {safety.max_axial_n:g} N axial, {safety.max_lateral_n:g} N lateral, "
             f"RCM {safety.max_rcm_mm:g} mm | hole {hole.source}")
-        update(message="moving above the hole", force_target=None if dry else rs.push_n,
+        update(message="moving above the hole", force_target=push,
                force_stop=safety.max_axial_n, forces=[])
         forces, trace, down = [], [], [False]
 
@@ -200,20 +221,31 @@ def run_draw(job: dict, update, log, stop) -> None:
                    trace=[list(s) for s in trace],
                    lateral_force_n=max(info["lateral_n"], 0.0), rcm_error_mm=info["rcm_mm"], forces=list(forces))
 
-        reason, runlog, limiter = run_rcm_plan(
-            lambda: robot.start_cartesian_pose_control(plf.ControllerMode.CartesianImpedance), plan, stop.is_set,
-            None if dry else rs.push_n, safety, on_status)
+        from .rcm_runner import RunLog
+
+        def save(runlog, reason):
+            try:
+                os.makedirs(RUN_DIR, exist_ok=True)
+                path = os.path.join(RUN_DIR, time.strftime("draw-%Y%m%d-%H%M%S.npz"))
+                np.savez(path, c=geom.c, T_board=board.T_base_drawing, reason=reason, **runlog.arrays())
+                log(f"run log saved: {path}")
+            except OSError as exc:
+                log(f"run log not saved: {exc}")
+
+        runlog = RunLog()
+        try:
+            reason, runlog, limiter = run_rcm_plan(
+                lambda: robot.start_cartesian_pose_control(mode), plan, stop.is_set, push, safety, on_status,
+                runlog=runlog)
+        except Exception as exc:                          # a libfranka error (reflex, discontinuity): keep the log
+            log(f"run (ended by {type(exc).__name__}): " + runlog.summary())
+            save(runlog, f"{type(exc).__name__}: {exc}")
+            raise
         log("run: " + runlog.summary())
         if limiter is not None:
             log(f"force control: mean in contact {limiter.wipe_force_mean:.1f} N (set {rs.push_n:g} N), pen pushed "
                 f"up to {-limiter.z_min * 1000:.1f} mm further / retracted up to {limiter.z_max * 1000:.1f} mm")
-        try:
-            os.makedirs(RUN_DIR, exist_ok=True)
-            path = os.path.join(RUN_DIR, time.strftime("draw-%Y%m%d-%H%M%S.npz"))
-            np.savez(path, c=geom.c, T_board=board.T_base_drawing, reason=reason, **runlog.arrays())
-            log(f"run log saved: {path}")
-        except OSError as exc:
-            log(f"run log not saved: {exc}")
+        save(runlog, reason)
         state = "done" if reason == "done" else ("stopped" if "user" in reason else "error")
         update(state=state, tool_down=False, message=reason, **({"progress": 1.0} if state == "done" else {}))
     finally:

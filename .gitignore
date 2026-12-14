@@ -8,6 +8,7 @@ logs/
 rcmdraw/config/*.local.yaml
 rcmdraw/config/*.local.json
 rcmdraw/config/*.bak.yaml
+rcmdraw/config/*.local.yaml.bak*
 simulation/.sim_state.json
 simulation/.sim_viewer
 RCMDraw.desktop

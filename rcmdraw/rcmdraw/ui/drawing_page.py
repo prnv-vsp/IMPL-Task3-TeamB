@@ -22,7 +22,7 @@ from . import state
 UPLOAD = "Upload …"
 log = logging.getLogger("rcmdraw.drawing")
 DEFAULT_FORCE_N = 1.0      # N along the pen: the pen is rigid in the tube, keep it low
-DRY_HOVER = 0.020           # m: dry run, everything this much more retracted along the pen (no contact)
+DRY_HOVER = 0.020           # m: dry run default, everything this much more retracted along the pen (no contact)
 
 
 def defaults() -> None:
@@ -37,11 +37,21 @@ def defaults() -> None:
     ss.setdefault("lift_mm", 10.0)
     ss.setdefault("sim_speed", 5)
     ss.setdefault("dry_run", False)
+    ss.setdefault("dry_gap_mm", DRY_HOVER * 1000)
+    ss.setdefault("control", "impedance")
+    ss.setdefault("depth_mm", 0.0)
+    ss.setdefault("depth_right", 0.0)
+    ss.setdefault("depth_up", 0.0)
 
 
 def settings() -> RcmSettings:
     ss = st.session_state
-    return RcmSettings(push_n=float(ss.force_n), speed=ss.speed_mm_s / 1000, lift=ss.lift_mm / 1000)
+    rs = RcmSettings(push_n=float(ss.force_n), speed=ss.speed_mm_s / 1000, lift=ss.lift_mm / 1000)
+    if ss.get("control") == "position":
+        rs.depth = float(ss.depth_mm) / 1000              # stiff, no force control: the pen goes to this depth
+        rs.depth_right = float(ss.depth_right) / 10       # mm per 10 mm -> m per m
+        rs.depth_up = float(ss.depth_up) / 10
+    return rs
 
 
 def busy() -> bool:
@@ -142,14 +152,42 @@ def page() -> None:
         st.button("Centre, default size", on_click=reset, disabled=running)
         with st.expander("Motion"):
             from ..robot.rcm_runner import axial_stop
-            st.slider("Force along the pen (N)", 0.2, 5.0, key="force_n", step=0.1, disabled=running,
-                      help=f"Default {DEFAULT_FORCE_N:g} N (the pen is rigid in the tube). The run stops smoothly at "
-                           f"{axial_stop(ss.force_n):g} N (3 N above, at least 4 N).")
+            st.radio("Control", ["impedance", "position"], key="control", horizontal=True, disabled=running,
+                     format_func={"impedance": "Impedance + force", "position": "Position (stiff)"}.get,
+                     help="Impedance + force: Franka's Cartesian impedance at the pen tip, the force along the pen "
+                          "held at the set value, RCM feedback on. Position: the robot's stiff joint impedance "
+                          "controller follows the same poses (much smaller tracking error), no force control and "
+                          "no RCM feedback: the pen goes exactly to the planned depth. The safety stops stay.")
+            position = ss.control == "position"
+            if position:
+                st.number_input("Pen into the board (mm)", 0.0, 1.0, key="depth_mm", step=0.1, disabled=running,
+                                help="Position control: how far the pen tip is commanded below the calibrated "
+                                     "board. Start at 0 and go up in 0.1 mm steps: the stiff arm turns every 0.1 mm "
+                                     f"into force quickly (the run stops at {axial_stop(ss.force_n):g} N).")
+                c1, c2 = st.columns(2)
+                tip = ("Extra depth per 10 mm from the point below the hole, a smooth tilt of the depth (no steps): "
+                       "for a board that is lower on one side, e.g. a circle that does not touch in its top right. "
+                       "Negative: less depth. Add the same amount to 'Pen into the board' so the opposite side "
+                       "still touches.")
+                c1.number_input("Deeper to the right (mm / 10 mm)", -1.0, 1.0, key="depth_right", step=0.05,
+                                disabled=running, help=tip)
+                c2.number_input("Deeper upwards (mm / 10 mm)", -1.0, 1.0, key="depth_up", step=0.05,
+                                disabled=running, help=tip)
+            st.slider("Force along the pen (N)", 0.2, 5.0, key="force_n", step=0.1, disabled=running or position,
+                      help=(f"Default {DEFAULT_FORCE_N:g} N (the pen is rigid in the tube). The run stops smoothly at "
+                           f"{axial_stop(ss.force_n):g} N (3 N above, at least 4 N).") + (
+                           " Not used with position control." if position else ""))
             st.slider("Drawing speed (mm/s)", 5.0, 80.0, key="speed_mm_s", step=5.0, disabled=running)
             st.slider("Retract between strokes (mm)", 3.0, 30.0, key="lift_mm", step=1.0, disabled=running)
             st.toggle("Dry run on the robot", key="dry_run", disabled=running,
-                      help=f"The same path {DRY_HOVER * 1000:.0f} mm more retracted along the pen: the pen never "
+                      help=f"The same path {ss.dry_gap_mm:g} mm more retracted along the pen: the pen never "
                            "touches the board, no force.")
+            if ss.dry_run:
+                st.number_input("Dry-run gap above the board (mm)", 2.0, 50.0, key="dry_gap_mm", step=1.0,
+                                disabled=running,
+                                help="How far the pen tip stays off the board, along the pen axis (tilted pen: a "
+                                     "little less straight above the board). The retraction between strokes comes "
+                                     "on top. If the board calibration is off by more than this, the pen touches.")
         if ss.drawing is not None:
             for w in ss.drawing.warnings:
                 st.caption(f"⚠ {w}")
@@ -167,11 +205,15 @@ def _start_job(board, hole, strokes, robot_ip: str, name: str, sim_reset: bool =
     from ..robot.jobs import draw_job
     rs = settings()
     if ss.dry_run:
-        rs.hover = DRY_HOVER
-        name += " (dry run)"
+        rs.hover = float(ss.dry_gap_mm) / 1000
+        name += f" (dry run, {ss.dry_gap_mm:g} mm above the board)"
+    if ss.get("control") == "position":
+        name += f" (position control, pen {ss.depth_mm:g} mm in" + (
+            f", +{ss.depth_right:g} right / +{ss.depth_up:g} up per 10 mm" if ss.depth_right or ss.depth_up
+            else "") + ")"
     try:
         job = draw_job(board, hole, strokes, rs, config.pen_length(ss.setup, robot_ip), name=ss.drawing_name,
-                       pen_xy=config.pen_tip_xy(ss.setup, robot_ip))
+                       pen_xy=config.pen_tip_xy(ss.setup, robot_ip), control=ss.get("control", "impedance"))
         job["robot_ip"], job["sim_reset"] = robot_ip, sim_reset
         state.ROBOT.start(job, name=name)
         ss.robot_drawing = True
