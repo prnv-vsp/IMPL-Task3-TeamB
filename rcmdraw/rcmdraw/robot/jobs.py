@@ -471,7 +471,13 @@ def run_comm_test(job: dict, update, log, stop) -> None:
     update(state="done" if not stop.is_set() else "stopped", progress=1.0, message=msg)
 
 
-JOBS = {"home": run_home, "draw": run_draw, "touch_board": run_touch_board, "comm_test": run_comm_test}
+def run_loop_bench(job: dict, update, log, stop) -> None:
+    from .loop_bench import run_loop_bench as bench
+    bench(job, update, log, stop)
+
+
+JOBS = {"home": run_home, "draw": run_draw, "touch_board": run_touch_board, "comm_test": run_comm_test,
+        "loop_bench": run_loop_bench}
 HOME_AFTER = ("draw", "touch_board")   # these go home afterwards when their plan finished (not after a stop or a
                                        # reflex: the pen may still be in the hole or on the board)
 

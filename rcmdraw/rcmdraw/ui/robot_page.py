@@ -185,6 +185,14 @@ def _comm_test() -> None:
         state.flash("error", f"Could not start: {exc}", exc)
 
 
+def _loop_bench() -> None:
+    try:
+        state.ROBOT.start({"kind": "loop_bench", "robot_ip": "none"}, name="Loop benchmark")
+        state.log("Loop benchmark")
+    except Exception as exc:
+        state.flash("error", f"Could not start: {exc}", exc)
+
+
 def _realtime() -> None:
     ss = st.session_state
     st.subheader("Real-time setup of this PC")
@@ -204,7 +212,11 @@ def _realtime() -> None:
     c[1].button("Undo the tuning", on_click=_tune, kwargs={"undo": True}, width="stretch", disabled=busy,
                 help="tune_realtime.sh --undo: the governor, sleep states and network card as before the first "
                      "tuning of this boot. The app's limits stay until it is restarted.")
-    st.button("Communication test (5 s, the robot holds still)", on_click=_comm_test, width="stretch",
+    c = st.columns(2)
+    c[1].button("Loop benchmark (no robot)", on_click=_loop_bench, width="stretch", disabled=busy,
+                help="Our drawing loop against a simulated arm, in the robot process on the robot core: our computing "
+                     "time per tick on this PC (it must stay well under 1 ms). The robot is not used.")
+    c[0].button("Communication test (5 s, the robot holds still)", on_click=_comm_test, width="stretch",
               disabled=busy or sim,
               help="The same session as drawing, but the loop only sends back the pose the robot has: the robot "
                    "does not move. Success rate low here: the PC or the network; fine here but not while drawing: "
