@@ -254,6 +254,14 @@ class RcmGeometry:
         T[:3, 3] = self.tip(u, v, lift)
         return T
 
+    def pose_at_tip(self, p) -> np.ndarray:
+        """4x4 tool-tip pose with the tip at p (base frame) and the pen axis through the hole centre c."""
+        p = np.asarray(p, float)
+        T = np.eye(4)
+        T[:3, :3] = min_rotation(-self.n_board, _unit(p - self.c)) @ self.R_ref
+        T[:3, 3] = p
+        return T
+
     def lift_out(self, above_plate: float) -> float:
         """Lift at the centre that puts the tip `above_plate` over the plate's top face (pen out of the hole)."""
         return self.height + self.hole.top + above_plate

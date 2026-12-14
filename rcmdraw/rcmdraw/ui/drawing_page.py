@@ -39,6 +39,7 @@ def defaults() -> None:
     ss.setdefault("dry_run", False)
     ss.setdefault("dry_gap_mm", DRY_HOVER * 1000)
     ss.setdefault("control", "position")      # stiff: follows the poses through the hole
+    ss.setdefault("force_along", "pen")       # "Position + force while drawing": the force along the pen / board normal
     ss.setdefault("depth_mm", 0.0)
     ss.setdefault("depth_right", 0.0)
     ss.setdefault("depth_up", 0.0)
@@ -166,6 +167,13 @@ def page() -> None:
                           "held at the set value, RCM feedback on; compliant, it lags a few mm when the pen tilts. "
                           "The safety stops stay in all.")
             position = ss.control == "position"
+            if ss.control == "admittance":
+                st.radio("Force direction", ["pen", "normal"], key="force_along", horizontal=True,
+                         disabled=running, format_func={"pen": "Along the pen", "normal": "Board normal (down)"}.get,
+                         help="Along the pen: the force along the pen axis is held, the tip moves along the axis "
+                              "(the drawn point stays exactly). Board normal: the force straight into the board is "
+                              "held, the tip moves along the board normal and the pen turns a little to keep "
+                              "passing the hole centre (the drawn point moves by depth x tan(tilt), ~0.05 mm).")
             if position:
                 st.number_input("Pen into the board (mm)", 0.0, 1.0, key="depth_mm", step=0.1, disabled=running,
                                 help="Position control: how far the pen tip is commanded below the calibrated "
@@ -216,7 +224,9 @@ def job_settings() -> tuple[RcmSettings, str]:
         rs.hover = float(ss.dry_gap_mm) / 1000
         what += f" (dry run, {ss.dry_gap_mm:g} mm above the board)"
     if ss.get("control") == "admittance":
-        what += f" (position control, {ss.force_n:g} N along the pen while drawing)"
+        what += (f" (position control, {ss.force_n:g} N "
+                 + ("along the board normal" if ss.get("force_along") == "normal" else "along the pen")
+                 + " while drawing)")
     if ss.get("control") == "position":
         what += f" (position control, pen {ss.depth_mm:g} mm in" + (
             f", +{ss.depth_right:g} right / +{ss.depth_up:g} up per 10 mm" if ss.depth_right or ss.depth_up
@@ -231,7 +241,8 @@ def _start_job(board, hole, strokes, robot_ip: str, name: str, sim_reset: bool =
     name += what
     try:
         job = draw_job(board, hole, strokes, rs, config.pen_length(ss.setup, robot_ip), name=ss.drawing_name,
-                       pen_xy=config.pen_tip_xy(ss.setup, robot_ip), control=ss.get("control", "position"))
+                       pen_xy=config.pen_tip_xy(ss.setup, robot_ip), control=ss.get("control", "position"),
+                       force_along=ss.get("force_along", "pen"))
         job["robot_ip"], job["sim_reset"] = robot_ip, sim_reset
         state.ROBOT.start(job, name=name)
         ss.robot_drawing = True

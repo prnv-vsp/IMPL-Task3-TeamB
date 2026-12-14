@@ -98,7 +98,11 @@ class AppTests(unittest.TestCase):
         at.radio(key="control").set_value("impedance").run()
         self.assertEqual([n for n in at.number_input if n.key == "depth_mm"], [])     # only with position control
         self.assertFalse(at.slider(key="force_n").disabled)
+        self.assertEqual([r for r in at.radio if r.key == "force_along"], [])     # only with admittance
         at.radio(key="control").set_value("admittance").run()                     # position + force while drawing
+        self.assertEqual([e.value for e in at.exception], [])
+        self.assertEqual(at.radio(key="force_along").value, "pen")
+        at.radio(key="force_along").set_value("normal").run()
         self.assertEqual([e.value for e in at.exception], [])
         self.assertEqual([n for n in at.number_input if n.key == "depth_mm"], [])
         self.assertFalse(at.slider(key="force_n").disabled)

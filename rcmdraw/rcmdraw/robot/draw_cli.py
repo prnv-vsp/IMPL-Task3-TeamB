@@ -130,6 +130,8 @@ def main(argv=None):
                     help="position (default, as the UI): the robot's stiff joint impedance controller follows the "
                          "poses, no force control; admittance: the same, plus force control along the pen only "
                          "while drawing; impedance: Cartesian impedance + force control along the pen everywhere")
+    ap.add_argument("--force-along", choices=("pen", "normal"), default="pen",
+                    help="admittance: hold the force along the pen axis (default) or along the board normal")
     ap.add_argument("--depth", type=float, metavar="MM", default=None,
                     help="pen target this far into the board while drawing (default: 0.3 impedance, 0.0 position)")
     ap.add_argument("--depth-right", type=float, default=0.0, metavar="MM_PER_10MM",
@@ -214,7 +216,8 @@ def main(argv=None):
     elif args.control == "position":
         what = f"DRAW, position control, pen {rs.depth * 1000:.2f} mm into the board (no force control)"
     elif args.control == "admittance":
-        what = f"DRAW, position control, {args.force:g} N along the pen while drawing"
+        what = (f"DRAW, position control, {args.force:g} N "
+                + ("along the board normal" if args.force_along == "normal" else "along the pen") + " while drawing")
     else:
         what = f"DRAW with {args.force:g} N along the pen"
     if not args.yes:
@@ -229,7 +232,8 @@ def main(argv=None):
         runner.start({"kind": "home", "robot_ip": args.robot_ip}, name="Go to home")
         if follow(runner) != "done":
             sys.exit("not at the home pose: not drawing")
-    job = draw_job(board, hole, strokes, rs, L, name=name, pen_xy=pen_xy, control=args.control)
+    job = draw_job(board, hole, strokes, rs, L, name=name, pen_xy=pen_xy, control=args.control,
+                   force_along=args.force_along)
     job["robot_ip"], job["sim_reset"] = args.robot_ip, config.is_sim(args.robot_ip) and not args.home
     print(f"{what} [{args.control} control]: {name}")
     runner.start(job, name=f"Draw {name}")
