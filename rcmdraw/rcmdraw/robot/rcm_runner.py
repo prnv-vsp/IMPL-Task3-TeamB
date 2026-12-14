@@ -41,6 +41,7 @@ STATUS_EVERY = 20           # ticks between status callbacks
 REST_DQ = 0.005             # rad/s: every joint slower than this (~1.5 mm/s at 0.3 m; joint velocity noise ~1e-3) ...
 REST_S = 0.1                # ... for this long: the arm is at rest, the motion may be finished
 HOLD_MAX_S = 3.0            # s: finish anyway after holding the last pose this long
+DT_CMD = 0.001              # s: the plan advances this much per command (the robot's cycle)
 TABLE_DT = 0.001            # s: without force control and RCM feedback the pose depends on the plan time only: it
                             # is computed before the motion for every ms (the 1 kHz loop then only looks it up)
 
@@ -169,31 +170,13 @@ def run_rcm_plan(ctrl_start, plan: RcmPlan, stop_requested, push_n: float | None
     rate = CartesianLimiter()                                   # libfranka's rate limiter (not in pylibfranka's
                                                                 # readOnce / writeOnce path)
     t_written = None                                            # when the last command went out
-    while True:
-        t_call = time.perf_counter()
-        state, period = ctrl.readOnce()
-        t_read = time.perf_counter()
-        after = t_call - t_written if t_written is not None else np.nan   # work after the last writeOnce
-        wait = t_read - t_call                  # ~0: the robot's message was already waiting (we were late for it)
-        dt = period.to_sec()
-        t += dt
+    m = {}                                                      # what the last robot state showed (sense)
+
+    def sense(state, dt):
+        """Measured pose, forces, RCM error, the RCM feedback and the safety checks (may start the stop ramp)."""
+        nonlocal base_ax, base_lat, ax_f, lat_f, rcm_over, corr, corr_ref, corr_v, d_f, reason
         T = as_T(state.O_T_EE)
         a = T[:3, 2]                                            # pen direction (tool z, towards the tip)
-        if first:                                              # never jump: the plan must start where the arm is
-            first = False
-            p0, R0, _ = plan(0.0)
-            Tc0 = as_T(state.O_T_EE_c) if hasattr(state, "O_T_EE_c") else T
-            for ref, lim_mm, what in ((Tc0, safety.max_start_jump_mm, "commanded"),
-                                      (T, safety.max_start_off_mm, "measured")):
-                jump_mm = float(np.linalg.norm(np.asarray(p0) - ref[:3, 3]) * 1000)
-                jump_deg = float(np.degrees(np.arccos(np.clip((np.trace(np.asarray(R0).T @ ref[:3, :3]) - 1) / 2,
-                                                              -1, 1))))
-                if jump_mm > lim_mm or jump_deg > safety.max_start_jump_deg:
-                    cmd = plf.CartesianPose(to_flat(Tc0))       # hold the commanded pose, end the motion
-                    cmd.motion_finished = True
-                    ctrl.writeOnce(cmd)
-                    return (f"SAFETY STOP: the plan starts {jump_mm:.0f} mm / {jump_deg:.0f}° away from the {what} pose "
-                            f"(> {lim_mm:g} mm / {safety.max_start_jump_deg:g}°): not moved"), log, limiter
         F = np.asarray(state.O_F_ext_hat_K, float).ravel()[:3]
         f_ax = abs(float(F @ a))
         f_lat = float(np.linalg.norm(F - (F @ n_board) * n_board))
@@ -238,8 +221,12 @@ def run_rcm_plan(ctrl_start, plan: RcmPlan, stop_requested, push_n: float | None
                 clock.stop(t)
             if clock.t_stop is not None:
                 log.events.append(f"{t:.2f} s: {reason}")
+        m.update(T=T, F=F, f_ax=f_ax, ax_rel=ax_rel, lat_rel=lat_rel, rcm=rcm, dq=getattr(state, "dq", None))
 
-        tau, done = clock.step(t, dt)
+    def pose(t_at, dt):
+        """The plan time one step on and the pose to command there, with the forces last sensed:
+        (p, R row-major, plan time, plan over, dz)."""
+        tau, done = clock.step(t_at, dt)
         tau = min(tau, plan.duration)
         dz = 0.0
         if table is not None:                                   # looked up (linear between the ms)
@@ -248,68 +235,105 @@ def run_rcm_plan(ctrl_start, plan: RcmPlan, stop_requested, push_n: float | None
             f = min(x - k, 1.0)
             r0, r1 = table[k:k + 2].tolist()
             q = [a + f * (b - a) for a, b in zip(r0, r1)]
-            Rw, pw = tuple(q[:9]), tuple(q[9:])
-        else:                                                   # computed: force control / RCM feedback
-            virt = plan.virtual_at(tau)
-            if virt is None:                                    # free approach above the plate
-                pos, R, _ = plan(tau)
-                Tc = np.eye(4)
-                Tc[:3, :3], Tc[:3, 3] = R, pos
+            return tuple(q[9:]), tuple(q[:9]), tau, done, dz
+        virt = plan.virtual_at(tau)                             # computed: force control / RCM feedback
+        if virt is None:                                        # free approach above the plate
+            pos, R, _ = plan(tau)
+            Tc = np.eye(4)
+            Tc[:3, :3], Tc[:3, 3] = R, pos
+        else:
+            (u, v, lift), _ = virt
+            if limiter is not None and force_along == "normal":
+                cos_t = float(-geom.direction(u, v) @ n_board)  # the planned tip height above the board: lift * cos
+                dz = float(limiter(lift * cos_t, abs(float(m["F"] @ n_board)), dt))   # > 0: further up the normal
+                h0, h1 = NORMAL_FADE                            # the shift fades out smoothly with the height
+                x = min(max((lift * cos_t - h0) / (h1 - h0), 0.0), 1.0)
+                w = 1.0 - x ** 3 * (10 - 15 * x + 6 * x ** 2)
+                # the axis from c through the shifted tip; above h1 exactly the planned pose (the same pose: tip
+                # below c), so the switch is seamless and never near c
+                Tc = (geom.pose_at_tip(geom.tip(u, v, lift) + w * dz * n_board) if w > 0.0
+                      else geom.pose(u, v, lift))
             else:
-                (u, v, lift), _ = virt
-                if limiter is not None and force_along == "normal":
-                    cos_t = float(-geom.direction(u, v) @ n_board)   # the planned tip height above the board
-                    dz = float(limiter(lift * cos_t, abs(float(F @ n_board)), dt))   # > 0: further up the normal
-                    h0, h1 = NORMAL_FADE                        # the shift fades out smoothly with the height
-                    x = min(max((lift * cos_t - h0) / (h1 - h0), 0.0), 1.0)
-                    w = 1.0 - x ** 3 * (10 - 15 * x + 6 * x ** 2)
-                    # the axis from c through the shifted tip; above h1 exactly the planned pose (the same pose: tip
-                    # below c), so the switch is seamless and never near c
-                    Tc = (geom.pose_at_tip(geom.tip(u, v, lift) + w * dz * n_board) if w > 0.0
-                          else geom.pose(u, v, lift))
-                else:
-                    if limiter is not None:
-                        dz = float(limiter(lift, f_ax, dt))     # > 0: retracted further along the axis
-                    Tc = geom.pose(u, v, lift + dz)
-                Tc[:3, 3] += corr
-            q = Tc.tolist()
-            Rw, pw = (*q[0][:3], *q[1][:3], *q[2][:3]), (q[0][3], q[1][3], q[2][3])
-        finish = False
-        if done:                                                # the plan is over: finish only once at rest
-            if t_hold is None:
-                t_hold = t
-            dq = getattr(state, "dq", None)
-            rest_s = rest_s + dt if dq is None or np.max(np.abs(np.asarray(dq, float))) < REST_DQ else 0.0
-            finish = rest_s >= REST_S or t - t_hold >= HOLD_MAX_S
-            if finish:
-                log.events.append(f"{t:.2f} s: at rest after holding {t - t_hold:.2f} s" if rest_s >= REST_S
-                                  else f"{t:.2f} s: finished after {HOLD_MAX_S:g} s, arm still moving")
+                if limiter is not None:
+                    dz = float(limiter(lift, m["f_ax"], dt))    # > 0: retracted further along the axis
+                Tc = geom.pose(u, v, lift + dz)
+            Tc[:3, 3] += corr
+        q = Tc.tolist()
+        return (q[0][3], q[1][3], q[2][3]), (*q[0][:3], *q[1][:3], *q[2][:3]), tau, done, dz
+
+    # Each tick: readOnce -> the rate limiter on the pose computed in advance -> writeOnce, nothing else; the robot
+    # drops a command that comes ~0.3 ms late (lab: 10-40 % lost at 0.2-0.3 ms of computing in between). Then,
+    # while waiting for the next robot message: sensing, safety, logging, and the pose for the next tick (the
+    # forces and checks act one ms later). The plan advances one ms per command.
+    pending, finish = None, False
+    while True:
+        t_call = time.perf_counter()
+        state, period = ctrl.readOnce()
+        t_read = time.perf_counter()
+        after = t_call - t_written if t_written is not None else np.nan   # work after the last writeOnce
+        wait = t_read - t_call                  # ~0: the robot's message was already waiting (we were late for it)
+        dt = period.to_sec()
+        t += dt
+        sensed = False
+        if pending is None:                                     # the first tick: everything now
+            T = as_T(state.O_T_EE)
+            p0, R0, _ = plan(0.0)                               # never jump: the plan must start where the arm is
+            Tc0 = as_T(state.O_T_EE_c) if hasattr(state, "O_T_EE_c") else T
+            for ref, lim_mm, what in ((Tc0, safety.max_start_jump_mm, "commanded"),
+                                      (T, safety.max_start_off_mm, "measured")):
+                jump_mm = float(np.linalg.norm(np.asarray(p0) - ref[:3, 3]) * 1000)
+                jump_deg = float(np.degrees(np.arccos(np.clip((np.trace(np.asarray(R0).T @ ref[:3, :3]) - 1) / 2,
+                                                              -1, 1))))
+                if jump_mm > lim_mm or jump_deg > safety.max_start_jump_deg:
+                    cmd = plf.CartesianPose(to_flat(Tc0))       # hold the commanded pose, end the motion
+                    cmd.motion_finished = True
+                    ctrl.writeOnce(cmd)
+                    return (f"SAFETY STOP: the plan starts {jump_mm:.0f} mm / {jump_deg:.0f}° away from the {what} pose "
+                            f"(> {lim_mm:g} mm / {safety.max_start_jump_deg:g}°): not moved"), log, limiter
+            sense(state, dt)
+            sensed = True
+            pending = pose(t, dt)
+        pw, Rw, tau, done, dz = pending
         n_lim = rate.limited
         Ts = rate.limit_pr(pw, Rw, state)                       # continuous for the robot after a lost command
+        cmd = plf.CartesianPose(to_flat(Ts))
+        cmd.motion_finished = finish
+        calc = time.perf_counter() - t_read
+        ctrl.writeOnce(cmd)
+        t_written = time.perf_counter()
+
+        # ---- after the command: the robot's next message comes in ~1 ms
         if rate.limited > n_lim and len(log.limited) < 1000:
             log.limited.append(t)
         if i == 0:
             log.events.append(f"rate limiter against {rate.source}")
-        cmd = plf.CartesianPose(to_flat(Ts))
-        cmd.motion_finished = finish
         if dt > LATE_S and len(log.late) < 1000:
             log.late.append((t, dt * 1000))
+        if not sensed:
+            sense(state, dt)
+        T = m["T"]
         log.last.append((t, dt, *Ts[:3, 3], *T[:3, 3], *Ts[:3, :3].ravel(),
-                         float(getattr(state, "control_command_success_rate", np.nan)),
-                         time.perf_counter() - t_read, wait, after))
-        ctrl.writeOnce(cmd)
-        t_written = time.perf_counter()
-
+                         float(getattr(state, "control_command_success_rate", np.nan)), calc, wait, after))
+        if finish:
+            break
+        if done:                                                # the plan is over: finish only once at rest
+            if t_hold is None:
+                t_hold = t
+            dq = m["dq"]
+            rest_s = rest_s + dt if dq is None or np.max(np.abs(np.asarray(dq, float))) < REST_DQ else 0.0
+            finish = rest_s >= REST_S or t - t_hold >= HOLD_MAX_S       # sent with the next command
+            if finish:
+                log.events.append(f"{t:.2f} s: at rest after holding {t - t_hold:.2f} s" if rest_s >= REST_S
+                                  else f"{t:.2f} s: finished after {HOLD_MAX_S:g} s, arm still moving")
         if i % LOG_EVERY == 0:
             log.t.append(t), log.plan_t.append(tau)
             log.tip.append(T[:3, 3].copy()), log.target.append(np.array(pw))
-            log.rcm_mm.append(rcm), log.axial_n.append(ax_rel), log.lateral_n.append(lat_rel)
+            log.rcm_mm.append(m["rcm"]), log.axial_n.append(m["ax_rel"]), log.lateral_n.append(m["lat_rel"])
             log.lift_offset_mm.append(dz * 1000), log.stroke.append(plan.stroke_at(tau))
             log.rcm_corr_mm.append(float(np.linalg.norm(corr)) * 1000)
         if on_status is not None and i % STATUS_EVERY == 0:
-            on_status(t, tau, T, dict(axial_n=ax_rel, lateral_n=lat_rel, rcm_mm=rcm, stroke=plan.stroke_at(tau),
-                                      stopping=clock.t_stop is not None))
+            on_status(t, tau, T, dict(axial_n=m["ax_rel"], lateral_n=m["lat_rel"], rcm_mm=m["rcm"],
+                                      stroke=plan.stroke_at(tau), stopping=clock.t_stop is not None))
         i += 1
-        if finish:
-            break
+        pending = pose(t + DT_CMD, DT_CMD)                      # the next command, before its robot message comes
     return reason, log, limiter
