@@ -30,6 +30,9 @@ from .rcm_plans import RcmPlan
 
 LOG_EVERY = 10              # ticks between run-log samples (10 ms)
 STATUS_EVERY = 20           # ticks between status callbacks
+REST_DQ = 0.002             # rad/s: every joint slower than this (~0.6 mm/s at 0.3 m) ...
+REST_S = 0.1                # ... for this long: the arm is at rest, the motion may be finished
+HOLD_MAX_S = 3.0            # s: finish anyway after holding the last pose this long
 
 
 @dataclass
@@ -66,6 +69,7 @@ class RunLog:
     lift_offset_mm: list = field(default_factory=list)
     rcm_corr_mm: list = field(default_factory=list)      # shift of the commanded pose by the RCM feedback
     stroke: list = field(default_factory=list)
+    events: list = field(default_factory=list)           # "t s: what happened" (a stop and why; at rest)
 
     def arrays(self) -> dict:
         return {k: np.asarray(v) for k, v in self.__dict__.items()}
@@ -75,7 +79,7 @@ class RunLog:
             return "no samples"
         a = self.arrays()
         err = np.linalg.norm(a["tip"] - a["target"], axis=1) * 1000
-        return (f"{a['t'][-1]:.1f} s | RCM error mean {a['rcm_mm'].mean():.2f} mm, max "
+        return ("".join(f"{e} | " for e in self.events) + f"{a['t'][-1]:.1f} s | RCM error mean {a['rcm_mm'].mean():.2f} mm, max "
                 f"{a['rcm_mm'].max():.2f} mm | tracking error mean {err.mean():.1f} mm, max {err.max():.1f} mm | "
                 f"axial force max {a['axial_n'].max():.1f} N, sideways max {a['lateral_n'].max():.1f} N | RCM feedback "
                 f"shifted the pose up to {a['rcm_corr_mm'].max():.2f} mm")
@@ -88,6 +92,9 @@ def run_rcm_plan(ctrl_start, plan: RcmPlan, stop_requested, push_n: float | None
     must be the pen tip). runlog: fill this RunLog (the caller keeps it if libfranka raises mid-run).
     push_n None: no force control (dry run). on_status(t, plan_t, T_measured, info) every
     20 ms with info = dict(axial_n, lateral_n, rcm_mm, stroke, stopping).
+    At the end, and after a stop, the last pose is held until the arm is at rest (every joint < REST_DQ for REST_S,
+    at most HOLD_MAX_S) before the motion is finished: libfranka rejects finishing while the arm still moves ("Motion
+    finished commanded, but the robot is still moving", a compliant arm lags the plan by mm).
     Returns (reason, run log, the force limiter or None). reason: "done", "stopped by the user" or "... STOP: ..."."""
     import pylibfranka as plf
     safety = safety or Safety()
@@ -106,6 +113,7 @@ def run_rcm_plan(ctrl_start, plan: RcmPlan, stop_requested, push_n: float | None
     corr = np.zeros(3)                                          # RCM feedback: shift of the commanded pose (m)
     corr_ref, corr_v, d_f = np.zeros(3), np.zeros(3), None      # its target (integral), rate, filtered error
     log = runlog if runlog is not None else RunLog()
+    t_hold, rest_s = None, 0.0                                  # holding the last pose until the arm is at rest
     while True:
         state, period = ctrl.readOnce()
         dt = period.to_sec()
@@ -141,7 +149,7 @@ def run_rcm_plan(ctrl_start, plan: RcmPlan, stop_requested, push_n: float | None
         ax_rel, lat_rel = ax_f, lat_f
         rcm = axis_distance(T, c) * 1000
         through = clock.tau >= plan.approach_s                  # the free approach above the plate is not checked
-        if through and safety.rcm_gain > 0:
+        if through and safety.rcm_gain > 0 and clock.t_stop is None and t_hold is None:   # frozen when stopping
             d = c - T[:3, 3]
             d = d - (d @ a) * a                                 # the axis offset from c (across the axis)
             d_f = d if d_f is None else d_f + min(dt / safety.rcm_tau_s, 1.0) * (d - d_f)
@@ -169,6 +177,8 @@ def run_rcm_plan(ctrl_start, plan: RcmPlan, stop_requested, push_n: float | None
             if why:
                 reason = f"SAFETY STOP: {why}"
                 clock.stop(t)
+            if clock.t_stop is not None:
+                log.events.append(f"{t:.2f} s: {reason}")
 
         tau, done = clock.step(t, dt)
         tau = min(tau, plan.duration)
@@ -184,8 +194,18 @@ def run_rcm_plan(ctrl_start, plan: RcmPlan, stop_requested, push_n: float | None
                 dz = float(limiter(lift, f_ax, dt))             # > 0: retracted further along the axis
             Tc = geom.pose(u, v, lift + dz)
             Tc[:3, 3] += corr
+        finish = False
+        if done:                                                # the plan is over: finish only once at rest
+            if t_hold is None:
+                t_hold = t
+            dq = getattr(state, "dq", None)
+            rest_s = rest_s + dt if dq is None or np.max(np.abs(np.asarray(dq, float))) < REST_DQ else 0.0
+            finish = rest_s >= REST_S or t - t_hold >= HOLD_MAX_S
+            if finish:
+                log.events.append(f"{t:.2f} s: at rest after holding {t - t_hold:.2f} s" if rest_s >= REST_S
+                                  else f"{t:.2f} s: finished after {HOLD_MAX_S:g} s, arm still moving")
         cmd = plf.CartesianPose(to_flat(Tc))
-        cmd.motion_finished = done
+        cmd.motion_finished = finish
         ctrl.writeOnce(cmd)
 
         if i % LOG_EVERY == 0:
@@ -198,6 +218,6 @@ def run_rcm_plan(ctrl_start, plan: RcmPlan, stop_requested, push_n: float | None
             on_status(t, tau, T, dict(axial_n=ax_rel, lateral_n=lat_rel, rcm_mm=rcm, stroke=plan.stroke_at(tau),
                                       stopping=clock.t_stop is not None))
         i += 1
-        if done:
+        if finish:
             break
     return reason, log, limiter
