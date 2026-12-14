@@ -159,7 +159,7 @@ def main():
     for v in ("OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS", "MKL_NUM_THREADS"):
         os.environ.setdefault(v, "1")                  # tiny matrices: threads only add jitter
     from rcmdraw.robot import system
-    from rcmdraw.robot.jobs import JOBS
+    from rcmdraw.robot.jobs import JOBS, go_home_after
     from rcmdraw.version import code_version
     job = json.loads(sys.stdin.readline())
     lock = threading.Lock()
@@ -208,7 +208,8 @@ def main():
     try:
         if job.get("kind") not in JOBS:
             raise ValueError(f"Unknown job {job.get('kind')!r}.")
-        JOBS[job["kind"]](job, update, log, stop)       # the 1 kHz loop, in this process's main thread
+        robot = JOBS[job["kind"]](job, update, log, stop)   # the 1 kHz loop, in this process's main thread
+        go_home_after(job, robot, update, log, stop, status)
     except Exception as exc:
         log(traceback.format_exc())
         update(state="error", message=f"{type(exc).__name__}: {exc}")
