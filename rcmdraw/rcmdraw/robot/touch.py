@@ -182,6 +182,7 @@ class TouchPlan:
         self.contacts: list = [None] * len(self.targets)
         self.fmax = [0.0] * len(self.targets)
         self._finished: set[int] = set()
+        self._pending: dict[int, float] = {}   # target -> in-air force: contact computed after the run (result())
         self._air: dict[int, list] = {}
         self._base: dict[int, float] = {}
         self._move_base: dict[int, float] = {}
@@ -232,12 +233,13 @@ class TouchPlan:
         log.append((travel, float(f_normal), np.asarray(ee_pos, float).copy()))
         self.fmax[k] = max(self.fmax[k], float(f_normal))
         if k not in self._base:
-            air = self._air.setdefault(k, [])
+            air = self._air.setdefault(k, [0.0, 0])                  # running sum, count: cheap every tick
             if travel < BASELINE:
-                air.append(float(f_normal))
-                base = float(np.median(air))
+                air[0] += float(f_normal)
+                air[1] += 1
+                base = air[0] / air[1]
             else:
-                self._base[k] = base = float(np.median(air)) if air else float(f_normal)
+                self._base[k] = base = air[0] / air[1] if air[1] else float(f_normal)
         else:
             base = self._base[k]
         below = self.board.height(ee_pos) < -OVERTRAVEL           # the tool itself went past: no board there
@@ -245,10 +247,15 @@ class TouchPlan:
             self._finish(i, t, base)
 
     def _finish(self, i, t, base):
-        """Contact = where the final force rise starts: a line through the rise (from f_contact up) extrapolated to
-        0 N, so a springy contact (pen holder) does not bias it by f_contact / stiffness."""
+        """End the descent i now (cheap: this runs inside the 1 kHz loop); its contact is computed later."""
         self._finished.add(i)
-        k = self.segs[i].target
+        self._pending[self.segs[i].target] = base
+        self._brake(i, t)
+
+    def _contact(self, k, base):
+        """Contact = where the final force rise starts: a line through the rise (from f_contact up) extrapolated to
+        0 N, so a springy contact (pen holder) does not bias it by f_contact / stiffness. Up to ~6 ms for a long
+        descent: never inside the control loop (result() calls it)."""
         log = self._log.get(k, [])
         F = np.array([f - base for _, f, _ in log])
         S = np.array([d for d, _, _ in log])
@@ -270,6 +277,8 @@ class TouchPlan:
                     s_c = float(S[j])
             order = np.argsort(S)
             self.contacts[k] = np.array([np.interp(s_c, S[order], P[order, c]) for c in range(3)])
+
+    def _brake(self, i, t):
         # stop the descent here: brake smoothly (RAMP_S), then the retract (next segment) starts from there
         x, _, _ = self(t)
         s = self.segs[i]
@@ -317,6 +326,10 @@ class TouchPlan:
         return None
 
     def result(self) -> TouchResult:
+        """The contacts (computed here, after the run, for the descents that ended)."""
+        for k, base in list(self._pending.items()):
+            self._contact(k, base)
+            del self._pending[k]
         h = [None if c is None else float(self.board.height(c) * 1000) for c in self.contacts]
         return TouchResult([n for n, _ in self.targets], self.contacts, h, self.fmax)
 

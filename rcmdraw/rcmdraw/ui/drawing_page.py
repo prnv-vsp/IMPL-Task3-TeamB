@@ -17,7 +17,7 @@ from .. import config, preview
 from ..drawing import SvgError, load_svg, svg_to_strokes
 from ..layout import circle_centre_mm, fit_in_circle, plan_drawing
 from ..robot.rcm_plans import RcmSettings
-from . import state
+from . import force_plot, state
 
 UPLOAD = "Upload …"
 log = logging.getLogger("rcmdraw.drawing")
@@ -347,6 +347,7 @@ def _live() -> None:
                 r[0].metric("Pen axis from the hole centre", fmt(s.rcm_error_mm, "{:.2f} mm"))
                 r[1].metric("Force along the pen", fmt(s.force_n, "{:.1f} N"))
                 r[2].metric("Force sideways", fmt(s.lateral_force_n, "{:.1f} N"))
+                force_plot.show(s, "Force along the pen (N)")
                 if s.state == "error":
                     st.error(s.message)
                 if s.log:

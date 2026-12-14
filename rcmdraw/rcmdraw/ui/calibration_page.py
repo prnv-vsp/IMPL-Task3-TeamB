@@ -11,7 +11,7 @@ from .. import calibration, camera, config, handeye
 from ..robot import tcp_pivot, touch_cal
 from ..robot.pose import MONITOR
 from ..vision.rectify import annotate, layout_problem
-from . import cal_store, state
+from . import cal_store, force_plot, state
 
 
 def page() -> None:
@@ -729,7 +729,9 @@ def _touch_auto_status() -> None:
     if s.running:
         st.progress(min(max(s.progress, 0.0), 1.0), text=s.message or "touching")
         st.button("Stop", key="touch_auto_stop", on_click=state.ROBOT.stop, type="primary")
+        force_plot.show(s, "Force along the board normal (N)")
         return
+    force_plot.show(s, "Force along the board normal (N)")      # the last seconds, after the run too
     if s.state in ("idle", "running"):
         return
     touch = s.touch

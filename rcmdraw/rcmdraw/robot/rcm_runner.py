@@ -30,6 +30,9 @@ from .rcm import axis_distance
 from .rcm_plans import RcmPlan
 
 LOG_EVERY = 10              # ticks between run-log samples (10 ms)
+NORMAL_FADE = (0.030, 0.060)  # m above the board: force_along "normal" moves the tip along the normal fully below
+                             # the first, not at all above the second (smoothly in between): higher up the pen goes
+                             # through the hole and its tip passes c, where (tip - c) has no direction
 LATE_S = 0.0015             # a tick this long (s) means control packets were lost: the command jumps
 LAST_TICKS = 300            # every one of the last ticks is kept in the run log (what led to a reflex)
 STATUS_EVERY = 20           # ticks between status callbacks
@@ -209,7 +212,12 @@ def run_rcm_plan(ctrl_start, plan: RcmPlan, stop_requested, push_n: float | None
             if limiter is not None and force_along == "normal":
                 cos_t = float(-geom.direction(u, v) @ n_board)  # the planned tip height above the board: lift * cos
                 dz = float(limiter(lift * cos_t, abs(float(F @ n_board)), dt))   # > 0: further up along the normal
-                Tc = geom.pose_at_tip(geom.tip(u, v, lift) + dz * n_board)
+                h0, h1 = NORMAL_FADE                            # the shift fades out smoothly with the height
+                x = min(max((lift * cos_t - h0) / (h1 - h0), 0.0), 1.0)
+                w = 1.0 - x ** 3 * (10 - 15 * x + 6 * x ** 2)
+                # the axis from c through the shifted tip; above h1 exactly the planned pose (the same pose: tip
+                # below c), so the switch is seamless and never near c
+                Tc = geom.pose_at_tip(geom.tip(u, v, lift) + w * dz * n_board) if w > 0.0 else geom.pose(u, v, lift)
             else:
                 if limiter is not None:
                     dz = float(limiter(lift, f_ax, dt))         # > 0: retracted further along the axis

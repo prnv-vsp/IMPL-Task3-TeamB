@@ -87,6 +87,7 @@ def run(T0, inset=30.0, f_stop=3.0):
     finally:
         jobs.connect = old
     final = [s for s in statuses if "state" in s][-1]
+    run.statuses = statuses
     return robot, final, logs
 
 
@@ -122,12 +123,16 @@ class CornerTargetTests(unittest.TestCase):
 class TouchBoardJobTests(unittest.TestCase):
     def test_finds_the_real_board_at_the_same_force(self):
         robot, final, logs = run(start_pose(tilt_deg=10.0))
+        statuses = run.statuses
         self.assertEqual(final["state"], "done", final)
         self.assertTrue(robot.finished)
         import pylibfranka as plf
         self.assertEqual(robot.mode, plf.ControllerMode.JointImpedance)          # position control
         touch = final["touch"]
         self.assertEqual(len(touch["contacts"]), 4)
+        forces = [s["forces"] for s in statuses if s.get("forces")][-1]           # the live force plot
+        self.assertGreater(len(forces), 100)
+        self.assertGreater(max(f for _, f in forces), 2.0)
         P = np.array(touch["contacts"])
         real = PlaneBoard(REAL)
         for x in P:
@@ -145,6 +150,28 @@ class TouchBoardJobTests(unittest.TestCase):
         for (name, xy), x in zip(corner_targets(g, 30.0, 47.7), P):
             u, v = g.to_drawing(*xy)
             self.assertLess(np.linalg.norm((x - PlaneBoard(T_CAM).to_base(u, v))[:2]), 0.001, name)   # at the target
+
+    def test_contact_tick_is_fast(self):
+        """The contact is computed after the run, not in the tick that stops a descent (that took ~6 ms: lost
+        packets, communication_constraints_violation on the FR3)."""
+        import time
+        from rcmdraw.robot.touch import TouchPlan
+        g = BoardGeometry(width_mm=380, height_mm=300)
+        b = PlaneBoard(T_CAM)
+        T0 = start_pose()
+        plan = TouchPlan(g, b, T0[:3, 3], T0[:3, :3], speed=0.002, f_stop=3.0, targets=corner_targets(g, 60, 47.7))
+        t, worst = 0.0, 0.0
+        while plan.done_at is None and t < 200:
+            pos, _, _ = plan(t)
+            n = len(plan._finished)
+            t0 = time.perf_counter()
+            plan.observe(t, pos, 20000.0 * max(0.0, -0.004 - b.height(pos)) + 0.4)
+            if len(plan._finished) > n:
+                worst = max(worst, time.perf_counter() - t0)
+            t += 0.001
+        self.assertLess(worst, 0.0005)                                          # s, in the stopping tick
+        for h in plan.result().heights_mm:
+            self.assertAlmostEqual(h, -4.0, delta=0.15)
 
     def test_does_not_start_near_the_board(self):
         with self.assertRaisesRegex(RuntimeError, "above the board"):            # the robot process: state error
