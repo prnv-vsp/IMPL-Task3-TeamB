@@ -183,14 +183,18 @@ def check(core: int | None = None, root: Path = Path("/"), robot_ip: str | None 
                           "" if perf else "Tune this PC"))
     else:
         items.append(Item("CPU governor performance (all cores)", None, "unknown (no cpufreq)"))
-    sleep = []                                     # CPU sleep states (C-states) still allowed, beyond state0
-    for s in sorted(cpu.glob("cpu[0-9]*/cpuidle/state[1-9]*")):
-        if _read(s / "disable") == "0":
-            sleep.append(s)
-    states = list(cpu.glob("cpu[0-9]*/cpuidle/state[1-9]*"))
-    items.append(Item("CPU never sleeps (C-states off)", not sleep if states else None,
-                      "off" if states and not sleep else f"{len(sleep)} of {len(states)} on" if states else "unknown",
-                      "Tune this PC (every session: they come back at reboot)" if sleep else ""))
+    # sleep states (C-states beyond state0): off on the robot core only. All cores awake made the lab PC hit its
+    # power limit: the robot core at 3.5 instead of 4.7 GHz, our loop twice as slow (loop benchmark, 14 Dec)
+    mine = sorted(cpu.glob(f"cpu{core}/cpuidle/state[1-9]*"))
+    on = [s for s in mine if _read(s / "disable") == "0"]
+    items.append(Item(f"Robot core {core} never sleeps (C-states off there)", not on if mine else None,
+                      "off" if mine and not on else f"{len(on)} of {len(mine)} on" if mine else "unknown",
+                      "Tune this PC (every session: they come back at reboot)" if on else ""))
+    others = [s for s in cpu.glob("cpu[0-9]*/cpuidle/state[1-9]*") if s.parts[-3] != f"cpu{core}"]
+    off = [s for s in others if _read(s / "disable") == "1"]
+    items.append(Item("Other cores may sleep (else the CPU throttles)", not off if others else None,
+                      "yes" if others and not off else f"{len(off)} of {len(others)} states off" if others else "unknown",
+                      "Tune this PC (puts them back) or Undo the tuning" if off else ""))
     service = (root / "etc" / "systemd" / "system" / "multi-user.target.wants" / "cpu-performance.service").exists()
     items.append(Item("Governor kept after reboots (cpu-performance.service)", service, "enabled" if service else "no",
                       optional=True))
