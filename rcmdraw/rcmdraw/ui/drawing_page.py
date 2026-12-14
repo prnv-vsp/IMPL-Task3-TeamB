@@ -47,6 +47,9 @@ def defaults() -> None:
 def settings() -> RcmSettings:
     ss = st.session_state
     rs = RcmSettings(push_n=float(ss.force_n), speed=ss.speed_mm_s / 1000, lift=ss.lift_mm / 1000)
+    if ss.get("control") == "admittance":
+        from ..robot.jobs import ADMITTANCE_DEPTH
+        rs.depth = ADMITTANCE_DEPTH                       # stiff: the force control takes the pen deeper from there
     if ss.get("control") == "position":
         rs.depth = float(ss.depth_mm) / 1000              # stiff, no force control: the pen goes to this depth
         rs.depth_right = float(ss.depth_right) / 10       # mm per 10 mm -> m per m
@@ -152,11 +155,16 @@ def page() -> None:
         st.button("Centre, default size", on_click=reset, disabled=running)
         with st.expander("Motion"):
             from ..robot.rcm_runner import axial_stop
-            st.radio("Control", ["position", "impedance"], key="control", horizontal=True, disabled=running,
-                     format_func={"impedance": "Impedance + force", "position": "Position (stiff)"}.get,
-                     help="Position (default): the robot's stiff joint impedance controller follows the poses (small tracking error, the pen stays on the hole centre), no force control and no RCM feedback: the pen goes exactly to the planned depth. Impedance + force: Franka's Cartesian impedance at the pen tip, the force along the pen "
+            st.radio("Control", ["position", "admittance", "impedance"], key="control", horizontal=True, disabled=running,
+                     format_func={"impedance": "Impedance + force", "position": "Position (stiff)",
+                                  "admittance": "Position + force while drawing"}.get,
+                     help="Position (default): the robot's stiff joint impedance controller follows the poses (small tracking error, the pen stays on the hole centre), no force control and no RCM feedback: the pen goes exactly to the planned depth. "
+                          "Position + force while drawing: the same stiff control for the approach, through the hole, "
+                          "tilting and between strokes; only while the pen is on the board, the force along the pen "
+                          "is held at the set value (admittance: the pose moves along the pen axis). "
+                          "Impedance + force: Franka's Cartesian impedance at the pen tip, the force along the pen "
                           "held at the set value, RCM feedback on; compliant, it lags a few mm when the pen tilts. "
-                          "The safety stops stay in both.")
+                          "The safety stops stay in all.")
             position = ss.control == "position"
             if position:
                 st.number_input("Pen into the board (mm)", 0.0, 1.0, key="depth_mm", step=0.1, disabled=running,
@@ -207,6 +215,8 @@ def job_settings() -> tuple[RcmSettings, str]:
     if ss.dry_run:
         rs.hover = float(ss.dry_gap_mm) / 1000
         what += f" (dry run, {ss.dry_gap_mm:g} mm above the board)"
+    if ss.get("control") == "admittance":
+        what += f" (position control, {ss.force_n:g} N along the pen while drawing)"
     if ss.get("control") == "position":
         what += f" (position control, pen {ss.depth_mm:g} mm in" + (
             f", +{ss.depth_right:g} right / +{ss.depth_up:g} up per 10 mm" if ss.depth_right or ss.depth_up
@@ -221,7 +231,7 @@ def _start_job(board, hole, strokes, robot_ip: str, name: str, sim_reset: bool =
     name += what
     try:
         job = draw_job(board, hole, strokes, rs, config.pen_length(ss.setup, robot_ip), name=ss.drawing_name,
-                       pen_xy=config.pen_tip_xy(ss.setup, robot_ip), control=ss.get("control", "impedance"))
+                       pen_xy=config.pen_tip_xy(ss.setup, robot_ip), control=ss.get("control", "position"))
         job["robot_ip"], job["sim_reset"] = robot_ip, sim_reset
         state.ROBOT.start(job, name=name)
         ss.robot_drawing = True

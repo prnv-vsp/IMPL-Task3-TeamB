@@ -94,11 +94,12 @@ class RunLog:
 
 
 def run_rcm_plan(ctrl_start, plan: RcmPlan, stop_requested, push_n: float | None, safety: Safety = None,
-                 on_status=None, settle_s: float = 0.5,
-                 runlog: RunLog | None = None) -> tuple[str, RunLog, ContactForceLimiter | None]:
+                 on_status=None, settle_s: float = 0.5, runlog: RunLog | None = None,
+                 force_gain: float | None = None) -> tuple[str, RunLog, ContactForceLimiter | None]:
     """Execute `plan` through a Cartesian pose control session (ctrl_start() -> libfranka control object; O_T_EE
     must be the pen tip). runlog: fill this RunLog (the caller keeps it if libfranka raises mid-run).
-    push_n None: no force control (dry run). on_status(t, plan_t, T_measured, info) every
+    push_n None: no force control (dry run). force_gain: m/s per N of the force control along the pen (None: the
+    limiter's default, for the compliant Cartesian impedance; a stiff joint controller needs less). on_status(t, plan_t, T_measured, info) every
     20 ms with info = dict(axial_n, lateral_n, rcm_mm, stroke, stopping).
     At the end, and after a stop, the last pose is held until the arm is at rest (every joint < REST_DQ for REST_S,
     at most HOLD_MAX_S) before the motion is finished: libfranka rejects finishing while the arm still moves ("Motion
@@ -111,7 +112,8 @@ def run_rcm_plan(ctrl_start, plan: RcmPlan, stop_requested, push_n: float | None
     clock = TimeScaler(plan.duration + settle_s)
     limiter = None
     if push_n is not None and push_n > 0:
-        limiter = ContactForceLimiter(height=lambda lift: float(lift), normal=1.0, target=push_n)
+        limiter = ContactForceLimiter(height=lambda lift: float(lift), normal=1.0, target=push_n,
+                                      **({} if force_gain is None else {"gain": force_gain}))
     ctrl = ctrl_start()
     t, i, reason = 0.0, 0, "done"
     first = True
