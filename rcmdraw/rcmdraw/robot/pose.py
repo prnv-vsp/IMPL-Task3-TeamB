@@ -103,24 +103,42 @@ def connect(ip: str):
     return robot, gripper
 
 
+RETRY_S = 2.0          # s between reconnect attempts after the connection was lost
+
+
 class PoseMonitor:
+    """The live robot pose, read only, in a background thread. Once started it stays connected until stop(): a lost
+    connection (network, FCI off in Desk, the robot restarting) is retried every RETRY_S; while a robot job runs
+    (pause_while) it lets go of the robot (one FCI client at a time) and connects again when the job has ended.
+    While not connected, pose and raw are None (never a stale pose)."""
+
     def __init__(self):
         self._lock = threading.Lock()
         self._stop = threading.Event()
+        self._released = threading.Event()
         self._thread = None
+        self._busy = None                  # callable: True while a robot job needs the robot
         self.pose: Pose | None = None
-        self.raw = None                    # last pylibfranka RobotState (for the board calibration)
-        self.error: str | None = None
+        self.raw = None                    # last pylibfranka RobotState (for the calibrations)
+        self.error: str | None = None      # why the last connection attempt / read failed (retrying)
+        self.paused = False                # let go of the robot for a robot job
         self.ip: str | None = None
+        self.stamp: float | None = None    # time.time() of the last good read
+
+    @property
+    def age(self) -> float | None:
+        """Seconds since the last good read (None: none yet)."""
+        return None if self.stamp is None else time.time() - self.stamp
 
     @property
     def running(self) -> bool:
+        """Connect was pressed and not Disconnect (connected, reconnecting or paused for a job)."""
         return self._thread is not None and self._thread.is_alive()
 
     def start(self, ip: str, hz: float = 10.0):
         self.stop()
         self._stop.clear()
-        self.ip, self.error, self.pose = ip, None, None
+        self.ip, self.error, self.pose, self.raw, self.paused, self._busy = ip, None, None, None, False, None
         self._thread = threading.Thread(target=self._loop, args=(ip, hz), name="pose", daemon=True)
         self._thread.start()
 
@@ -129,11 +147,46 @@ class PoseMonitor:
         if self._thread is not None:
             self._thread.join(timeout=3)
         self._thread = None
+        with self._lock:
+            self.pose, self.raw, self.paused, self._busy = None, None, False, None
+
+    def pause_while(self, busy, wait_s: float = 3.0) -> None:
+        """Let go of the robot while busy() is True (a robot job), then connect again by itself. Returns once the
+        connection is released (or at once if the monitor is not running)."""
+        if not self.running:
+            return
+        self._released.clear()
+        self._busy = busy
+        self._released.wait(wait_s)
+
+    def _set(self, **kw):
+        with self._lock:
+            for k, v in kw.items():
+                setattr(self, k, v)
 
     def _loop(self, ip, hz):
-        try:
-            robot, gripper = connect(ip)
-            while not self._stop.is_set():
+        import logging
+        log = logging.getLogger("rcmdraw.robot.pose")
+        robot = gripper = None
+        last_error = None
+        while not self._stop.is_set():
+            busy = self._busy
+            if busy is not None and busy():
+                if robot is not None or not self.paused:
+                    robot = gripper = None                     # closes the connection
+                    self._set(pose=None, raw=None, paused=True)
+                    log.info("pose monitor: robot job running, connection released")
+                self._released.set()
+                self._stop.wait(0.2)
+                continue
+            if self.paused:
+                self._busy = None
+                self._set(paused=False)
+                log.info("pose monitor: robot job ended, connecting again")
+            self._released.set()
+            try:
+                if robot is None:
+                    robot, gripper = connect(ip)
                 width = None
                 if gripper is not None:
                     try:
@@ -141,15 +194,19 @@ class PoseMonitor:
                     except Exception:
                         gripper = None
                 raw = robot.read_once()
-                pose = to_pose(raw, width)
-                with self._lock:
-                    self.pose, self.raw = pose, raw
-                time.sleep(1.0 / hz)
-        except Exception as exc:
-            import logging
-            logging.getLogger("rcmdraw.robot.pose").error("pose monitor (%s) stopped", ip, exc_info=exc)
-            with self._lock:
-                self.error = f"{type(exc).__name__}: {exc}"
+                self._set(pose=to_pose(raw, width), raw=raw, error=None, stamp=time.time())
+                if last_error is not None:
+                    log.info("pose monitor: connected to %s again", ip)
+                    last_error = None
+                self._stop.wait(1.0 / hz)
+            except Exception as exc:
+                robot = gripper = None
+                text = f"{type(exc).__name__}: {exc}"
+                self._set(pose=None, raw=None, error=text)
+                if text != last_error:                         # log each new problem once, not every retry
+                    log.warning("pose monitor (%s): %s; retrying every %.0f s", ip, text, RETRY_S)
+                    last_error = text
+                self._stop.wait(RETRY_S)
 
 
 MONITOR = PoseMonitor()

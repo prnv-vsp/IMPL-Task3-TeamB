@@ -58,7 +58,9 @@ class ProcessRunner:
         if self.status().running:
             raise RuntimeError("A robot job is already running.")
         from .pose import MONITOR
-        MONITOR.stop()                         # the robot accepts one FCI client at a time
+        proc_ref: list = []                    # the robot accepts one FCI client at a time: the live pose lets go
+        if str(job.get("robot_ip", "")).strip() == str(MONITOR.ip or "").strip():   # until the job has ended
+            MONITOR.pause_while(lambda: not proc_ref or proc_ref[0].poll() is None)
         self.name, self._stderr, self._seen = name or job["kind"], [], 0
         log.info("start robot job %s: %s", self.name, json.dumps(job))
         with self._lock:
@@ -66,6 +68,7 @@ class ProcessRunner:
         self._proc = subprocess.Popen([sys.executable, "-m", "rcmdraw.robot.process"], cwd=PACKAGE_ROOT,
                                       stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                       text=True, bufsize=1, env=job_env(job))
+        proc_ref.append(self._proc)
         self._proc.stdin.write(json.dumps(job) + "\n")
         self._proc.stdin.flush()
         threading.Thread(target=self._read_stdout, daemon=True).start()

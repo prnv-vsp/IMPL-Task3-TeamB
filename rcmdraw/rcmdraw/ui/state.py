@@ -107,3 +107,26 @@ def show_flash() -> None:
 
 def log(text: str) -> None:
     _log.info(text)
+
+
+STALE_S = 2.0          # no robot data for this long while connected: shown as a problem
+
+
+def robot_status() -> tuple[str, str]:
+    """(text, kind) of the robot connection for the status bar; kind "ok", "off" or "err"."""
+    from ..robot.pose import MONITOR
+    ss = st.session_state
+    if config.is_sim(ss.get("robot_ip")) and not MONITOR.running:
+        return "Robot: MuJoCo sim", "ok"
+    if not MONITOR.running:
+        return "Robot not connected", "off"
+    if MONITOR.paused:
+        return "Robot: job running", "ok"
+    age = MONITOR.age
+    if MONITOR.pose is not None and age is not None and age < STALE_S:
+        return f"Robot live ({MONITOR.ip})", "ok"
+    if MONITOR.error:
+        return "Robot connection lost: reconnecting", "err"
+    if MONITOR.pose is not None:
+        return f"Robot: no data for {age:.0f} s", "err"
+    return "Robot connecting …", "off"

@@ -67,16 +67,25 @@ def chip(text: str, ok: bool, err: bool = False) -> str:
     return f'<span class="status {"err" if err else "ok" if ok else "off"}">{text}</span>'
 
 
-board = ss.board
-chips = [chip("Robot" if MONITOR.pose else "Robot offline", MONITOR.pose is not None),
-         chip("Hand-eye" if config.T_flange_camera(ss.setup) is not None else "Hand-eye missing",
-              config.T_flange_camera(ss.setup) is not None),
-         chip(f"Board {board.width_mm:.0f} × {board.height_mm:.0f} mm" if board else "Board demo", board is not None),
-         chip("Hole" if ss.hole is not None else "Hole demo", ss.hole is not None)]
-errors = log_panel.new_errors()
-if errors:
-    chips.append(chip(f"{errors} error{'s' if errors != 1 else ''} in the log", False, err=True))
-right.markdown('<div style="text-align:right">' + "".join(chips) + "</div>", unsafe_allow_html=True)
+@st.fragment(run_every=1.0)
+def status_bar():
+    """Always on top, refreshed every second: the robot connection's real state, the calibrations, log errors."""
+    board = ss.board
+    text, kind = state.robot_status()
+    chips = [chip(text, kind == "ok", err=kind == "err"),
+             chip("Hand-eye" if config.T_flange_camera(ss.setup) is not None else "Hand-eye missing",
+                  config.T_flange_camera(ss.setup) is not None),
+             chip(f"Board {board.width_mm:.0f} × {board.height_mm:.0f} mm" if board else "Board demo",
+                  board is not None),
+             chip("Hole" if ss.hole is not None else "Hole demo", ss.hole is not None)]
+    errors = log_panel.new_errors()
+    if errors:
+        chips.append(chip(f"{errors} error{'s' if errors != 1 else ''} in the log", False, err=True))
+    st.markdown('<div style="text-align:right">' + "".join(chips) + "</div>", unsafe_allow_html=True)
+
+
+with right:
+    status_bar()
 
 state.show_flash()
 PAGES = {"Robot": robot_page.page, "Calibration": calibration_page.page, "Drawing": drawing_page.page}

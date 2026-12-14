@@ -238,9 +238,35 @@ class AppTests(unittest.TestCase):
     def test_mode_chips(self):
         at = self.run_app()
         chips = " ".join(m.value for m in at.markdown)
-        self.assertIn("Robot offline", chips)
+        self.assertIn("Robot not connected", chips)
         self.assertIn("Hand-eye missing", chips)
         self.assertIn("Board demo", chips)
+
+
+class RobotStatusTests(unittest.TestCase):
+    """The status bar says what the connection really is: live, lost (retrying), no data, job, not connected."""
+
+    def status(self, **monitor):
+        import streamlit as st
+        from rcmdraw.robot import pose
+        from rcmdraw.ui import state
+        m = pose.PoseMonitor()
+        for k, v in monitor.items():
+            setattr(m, k, v)
+        with mock.patch.object(pose, "MONITOR", m), \
+                mock.patch.object(type(m), "running", property(lambda self: monitor.get("_alive", False))):
+            st.session_state.robot_ip = "172.16.0.2"
+            return state.robot_status()
+
+    def test_states(self):
+        now = time.time()
+        self.assertEqual(self.status(), ("Robot not connected", "off"))
+        self.assertEqual(self.status(_alive=True, ip="172.16.0.2", pose=object(), stamp=now)[1], "ok")
+        self.assertEqual(self.status(_alive=True, error="Network: lost"),
+                         ("Robot connection lost: reconnecting", "err"))
+        self.assertEqual(self.status(_alive=True, pose=object(), stamp=now - 10)[1], "err")
+        self.assertEqual(self.status(_alive=True, paused=True), ("Robot: job running", "ok"))
+        self.assertEqual(self.status(_alive=True), ("Robot connecting …", "off"))
 
 
 class LayoutTests(unittest.TestCase):
