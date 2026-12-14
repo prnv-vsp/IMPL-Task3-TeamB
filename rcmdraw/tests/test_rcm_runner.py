@@ -106,6 +106,41 @@ class RunnerTests(unittest.TestCase):
         reason, _, _ = run_rcm_plan(lambda: arm, plan, lambda: False, rs.push_n, Safety(max_rcm_mm=2.0))
         self.assertIn("from the hole centre", reason)
 
+    def test_finishes_only_once_the_arm_is_at_rest(self):
+        """A compliant arm lags the plan: after a safety stop the motion is finished only once it is at rest (the
+        real FR3 raised "Motion finished commanded, but the robot is still moving"), and the reason is logged."""
+
+        class LagArm(Arm):
+            def __init__(self, T0, **kw):
+                super().__init__(T0, **kw)
+                self.cmd, self.v = T0.copy(), np.zeros(3)
+
+            def readOnce(self):
+                s, d = super().readOnce()
+                s.dq = [float(np.linalg.norm(self.v)) / 0.3] * 7          # ~ joint speed for a 0.3 m lever
+                return s, d
+
+            def writeOnce(self, cmd):
+                self.cmd = as_T(cmd.O_T_EE)
+                w = 15.0                                                  # lags like the impedance-controlled arm
+                acc = w * w * (self.cmd[:3, 3] - self.T[:3, 3]) - 2 * w * self.v
+                self.v = self.v + 0.001 * acc
+                self.T[:3, :3] = self.cmd[:3, :3]
+                self.T[:3, 3] = self.T[:3, 3] + 0.001 * self.v
+                self.finished = cmd.motion_finished
+                self.speed_at_finish = float(np.linalg.norm(self.v))
+                self.cmds += 1
+
+        board, hole, geom, T0, plan, rs = setup()
+        arm = LagArm(T0, offset=lambda t: np.array([0.005, 0, 0]) if t > 5.0 else np.zeros(3))
+        reason, log, _ = run_rcm_plan(lambda: arm, plan, lambda: False, rs.push_n, Safety(max_rcm_mm=2.0))
+        self.assertIn("from the hole centre", reason)
+        self.assertTrue(arm.finished)
+        self.assertLess(arm.speed_at_finish * 1000, 0.7)                   # at rest (< 0.7 mm/s) when finished
+        self.assertTrue(any("SAFETY STOP" in e for e in log.events))
+        self.assertTrue(any("at rest" in e for e in log.events))
+        self.assertIn("SAFETY STOP", log.summary())
+
     def test_rcm_feedback_pulls_the_axis_back(self):
         """An arm that sags 0.5 mm sideways (compliance): the feedback shifts the pose until the axis passes c."""
         board, hole, geom, T0, plan, rs = setup()
