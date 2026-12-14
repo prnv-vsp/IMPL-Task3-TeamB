@@ -160,6 +160,11 @@ def save_on_pc(kind: str, txt: str) -> None:
                 .write_text(calibration.CONFIG.read_text())
         calibration.CONFIG.write_text(txt)
     elif kind == "hole":
+        config.HOLE.parent.mkdir(parents=True, exist_ok=True)
+        if config.HOLE.exists():                             # keep the old one (not tracked: *.local.yaml)
+            import time
+            config.HOLE.with_name(time.strftime("hole_calibration.before_%Y%m%d_%H%M%S.local.yaml")) \
+                .write_text(config.HOLE.read_text())
         config.HOLE.write_text(txt)
     else:
         section, keys = SETUP_KEYS[kind]

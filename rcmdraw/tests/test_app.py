@@ -154,6 +154,42 @@ class AppTests(unittest.TestCase):
         self.assertEqual(team["pen"]["shaft_diameter_mm"], 19.0)                     # the team file is kept
 
 
+    def test_plan_plot(self):
+        at = self.run_app()
+        self.button(at, "Plot the plan").click().run()
+        self.assertEqual([e.value for e in at.exception], [])
+        self.assertIsNotNone(at.session_state["plan_png"])
+        at.toggle(key="dry_run").set_value(True).run()                 # other settings: the plot is stale
+        self.assertTrue(any("plot again" in c.value for c in at.caption))
+
+    def test_touched_board_and_hole(self):
+        """Calibration: points touched with the pen (recorded before) fit a plane / a circle and are saved."""
+        self.calibrate()
+        config.SETUP_LOCAL.write_text(yaml.safe_dump({"pen": {"length_mm": 300.0, "tip_offset_mm": [0.0, 0.0]}}))
+        down = np.diag([1.0, -1.0, -1.0])
+        t = np.array([0.0, 0.0, 0.3])
+        board_pts = [(0.45, -0.05, 0.012), (0.55, -0.05, 0.012), (0.55, 0.05, 0.012), (0.45, 0.05, 0.012)]
+        hole_pts = [(0.5 + 0.0155 * np.cos(a), 0.0155 * np.sin(a), 0.24) for a in np.radians([0, 120, 240])]
+        at = AppTest.from_file(APP, default_timeout=60)
+        at.session_state["mode"] = "Calibration"
+        at.session_state["touch_board"] = [(down, np.array(x) - down @ t) for x in board_pts]
+        at.session_state["touch_hole"] = [(down, np.array(x) - down @ t) for x in hole_pts]
+        at.run()
+        self.assertEqual([e.value for e in at.exception], [])
+        self.assertTrue(any("Plane through 4 points" in s.value and "+2.0 mm above it" in s.value
+                            for s in at.success))
+        self.assertTrue(any("Circle through 3 points" in s.value for s in at.success))
+        self.button(at, "Save the touched plane").click().run()
+        self.assertEqual([e.value for e in at.exception], [])
+        saved = yaml.safe_load(calibration.CONFIG.read_text())
+        self.assertIn("touch", saved)
+        self.assertAlmostEqual(saved["T_base_drawing"][2][3], 0.012)
+        self.button(at, "Save as the hole").click().run()
+        self.assertEqual([e.value for e in at.exception], [])
+        hole = yaml.safe_load(config.HOLE.read_text())
+        self.assertTrue(np.allclose(hole["centre_base_m"], [0.5, 0.0, 0.235]))   # 5 mm below the touched edge
+        self.assertTrue(list(self.tmp.glob("hole_calibration.before_*.local.yaml")))
+
     def test_calibration_mode_without_robot_or_camera(self):
         at = self.run_app("Calibration")
         self.assertTrue(any("No camera" in i.value for i in at.info))

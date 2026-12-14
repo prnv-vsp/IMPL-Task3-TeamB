@@ -8,7 +8,7 @@ import numpy as np
 import streamlit as st
 
 from .. import calibration, camera, config, handeye
-from ..robot import tcp_pivot
+from ..robot import tcp_pivot, touch_cal
 from ..robot.pose import MONITOR
 from ..vision.rectify import annotate, layout_problem
 from . import cal_store, state
@@ -342,8 +342,8 @@ def _hand_eye() -> None:
 TCP_SAMPLES = 6                 # robot states per pose (the monitor reads at 10 Hz: ~0.6 s)
 
 
-def _tcp_record() -> None:
-    ss = st.session_state
+def _still_pose():
+    """The flange pose (R, p) averaged over ~0.6 s of monitor states, or None (flashed why: no robot, it moved)."""
     states, last = [], None
     end = time.time() + 2.0
     while len(states) < TCP_SAMPLES and time.time() < end:
@@ -354,11 +354,20 @@ def _tcp_record() -> None:
         time.sleep(0.02)
     if len(states) < 2:
         state.flash("error", "No robot pose: connect the robot in Robot mode.")
-        return
+        return None
     R, p, spread = tcp_pivot.pose_from_states(states)
     if spread * 1000 > tcp_pivot.STILL_MM:
         state.flash("warning", f"The arm moved {spread * 1000:.1f} mm while recording: hold it still, record again.")
+        return None
+    return R, p
+
+
+def _tcp_record() -> None:
+    ss = st.session_state
+    pose = _still_pose()
+    if pose is None:
         return
+    R, p = pose
     near = [np.degrees(np.arccos(np.clip((np.trace(R.T @ Q) - 1) / 2, -1, 1))) for Q, _ in ss.tcp_poses]
     ss.tcp_poses.append((R, p))
     msg = f"Pose {len(ss.tcp_poses)} recorded."
@@ -453,6 +462,7 @@ def _board() -> None:
                    "would put it.")
     st.button("Calibrate with the camera", on_click=_calibrate_board, type="primary", disabled=MONITOR.raw is None,
               help="Robot connected and still, all 4 markers fully in view.")
+    _board_touch()
 
 
 # ---------------------------------------------------------------- hole
@@ -474,3 +484,181 @@ def _hole() -> None:
                 ang = np.degrees(np.arccos(np.clip(h.normal @ geom.n_board, -1, 1)))
                 st.caption(f"Plate tilted {ang:.1f}° against the board")
     st.caption("Format: hole_calibration/README.md.")
+    _hole_touch()
+
+
+# ---------------------------------------------------------------- board and hole by touching with the pen tip
+def _pen_t():
+    """Flange -> tip (m) from the TCP calibration, or None."""
+    ss = st.session_state
+    L = config.pen_length(ss.setup, ss.robot_ip)
+    if L is None:
+        return None
+    x, y = config.pen_tip_xy(ss.setup, ss.robot_ip)
+    return np.array([x, y, L])
+
+
+def _touch_points(kind: str):
+    """Record / remove / clear the touched points of `kind` ("board", "hole"); returns the tip points (N, 3) with
+    the pen as calibrated now, or None (no pen length)."""
+    ss = st.session_state
+    key = f"touch_{kind}"
+    ss.setdefault(key, [])
+    t = _pen_t()
+
+    def record():
+        pose = _still_pose()
+        if pose is None:
+            return
+        if t is not None and ss[key]:
+            x = touch_cal.tips([pose], t)[0]
+            near = np.linalg.norm(touch_cal.tips(ss[key], t) - x, axis=1).min()
+            if near < 0.002:
+                state.flash("warning", f"Point {len(ss[key]) + 1} recorded, but only {near * 1000:.1f} mm from an "
+                                       "earlier one: is the tip on a new point?")
+        ss[key].append(pose)
+
+    def remove(i):
+        ss[key].pop(i)
+
+    c = st.columns(3)
+    c[0].button("Record point", key=f"{key}_rec", on_click=record, type="primary", width="stretch",
+                disabled=MONITOR.raw is None or t is None,
+                help="Tip on the point, let go, hold still: averages ~0.6 s of poses. Any tilt of the pen is fine.")
+    c[1].button("Remove last", key=f"{key}_undo", on_click=lambda: ss[key].pop(), width="stretch",
+                disabled=not ss[key])
+    c[2].button("Clear", key=f"{key}_clear", on_click=lambda: ss[key].clear(), width="stretch", disabled=not ss[key])
+    if t is None:
+        st.caption("Needs the pen length: do the TCP calibration first.")
+        return None
+    P = touch_cal.tips(ss[key], t)
+    for i, x in enumerate(P):
+        r = st.columns([5, 1], vertical_alignment="center")
+        r[0].caption(f"{i + 1}: tip at ({x[0] * 1000:.1f}, {x[1] * 1000:.1f}, {x[2] * 1000:.1f}) mm")
+        r[1].button("✕", key=f"{key}_rm_{i}", on_click=remove, args=(i,), help="Remove this point")
+    return P
+
+
+def _board_text() -> str | None:
+    return cal_store.text("board")
+
+
+def _board_touch() -> None:
+    ss = st.session_state
+    st.divider()
+    st.markdown("**Correct the plane by touching it with the pen**")
+    st.caption("The camera finds the markers well in the plane but gets the board's height and tilt wrong by mm and "
+               "degrees. Guide the arm by hand, put the pen tip on the board at "
+               f"{touch_cal.MIN_PLANE_POINTS}+ points spread over the drawing area (4-5 points ~100 mm apart around "
+               "the point below the hole), Record point at each. The plane through them replaces the camera's; the "
+               "markers' positions in the plane stay. Kept over a new camera calibration. Only reads the robot "
+               "pose. Valid for this pen length.")
+    if ss.board is None or _board_text() is None:
+        st.caption("Needs a board calibration (with the camera, or loaded) first.")
+        return
+    P = _touch_points("board")
+    if P is None or len(P) < touch_cal.MIN_PLANE_POINTS:
+        if P is not None and len(P):
+            st.caption(f"{touch_cal.MIN_PLANE_POINTS - len(P)} more point(s) to fit the plane.")
+        return
+    f = touch_cal.fit_plane(P)
+    tilt = np.degrees(np.arccos(np.clip(f["n"][2], -1, 1)))
+    now = np.asarray(ss.board.T_base_drawing, float)
+    ang = np.degrees(np.arccos(np.clip(abs(now[:3, 2] @ f["n"]), -1, 1)))
+    h = [ss.board.from_base(x)[2] * 1000 for x in P]
+    st.success(f"Plane through {len(P)} points: {tilt:.2f}° from horizontal, points off it ≤ "
+               f"{np.abs(f['residuals']).max() * 1000:.2f} mm. Against the board in use: {ang:.2f}° tilted, the "
+               f"points {np.mean(h):+.1f} mm above it (from {min(h):+.1f} to {max(h):+.1f} mm).")
+    for w in touch_cal.plane_warnings(f, P):
+        st.warning(w)
+    st.button("Save the touched plane", key="touch_board_save", on_click=_board_touch_save, type="primary",
+              help="Writes this PC's board calibration (config/board_calibration.local.yaml, the old one kept as "
+                   ".bak); the drawing uses it at once.")
+
+
+def _board_touch_save() -> None:
+    import yaml
+    ss = st.session_state
+    try:
+        new = touch_cal.board_with_touched_plane(yaml.safe_load(_board_text()), touch_cal.tips(ss.touch_board,
+                                                 _pen_t()), _pen_t())
+        cal_store.save_on_pc("board", yaml.safe_dump(new, sort_keys=False))
+        ss.touch_board = []
+        state.flash("success", f"Touched plane saved ({len(new['touch']['points_base_m'])} points, "
+                               f"{new['touch']['angle_to_camera_plane_deg']:.2f}° against the camera's plane). The "
+                               "drawing uses it now.")
+    except Exception as exc:
+        state.flash("error", f"Could not save the touched plane: {exc}", exc)
+
+
+def _hole_touch() -> None:
+    ss = st.session_state
+    hole_cfg = ss.setup.get("hole", {})
+    st.divider()
+    st.markdown("**Measure the hole by touching its edge with the pen**")
+    st.caption("Guide the pen tip onto the hole's top edge at 3+ points spread around it (~120° apart; 4-6 is "
+               "better), Record point at each. The circle through them gives the hole centre; it is moved down to "
+               "the narrowest section (our plate: the bottom face, one plate thickness down). Only reads the robot "
+               "pose. A round tip on the edge reads the circle a little small; the centre is not affected.")
+    P = _touch_points("hole")
+    ss.setdefault("touch_hole_depth", float(hole_cfg.get("plate_thickness_mm") or 5.0))
+    ss.setdefault("touch_hole_board_normal", True)
+    ss.setdefault("touch_hole_rim", False)
+    ss.setdefault("touch_hole_diameter", float(hole_cfg.get("diameter_mm") or 21.0))
+    c = st.columns(2)
+    c[0].number_input("Down to the narrowest section (mm)", 0.0, 50.0, key="touch_hole_depth", step=0.5,
+                      help="From the touched edge along the plate normal. Top edge of our plate: its thickness.")
+    c[1].checkbox("Plate parallel to the board", key="touch_hole_board_normal", disabled=ss.board is None,
+                  help="Use the board's normal as the plate's: for a small hole more accurate than the circle's "
+                       "own (0.5 mm of placement error tilts it by degrees).")
+    c = st.columns(2)
+    c[0].checkbox("I touched a bigger rim, not the hole", key="touch_hole_rim",
+                  help="E.g. the top of the tripod table around the hole: then give the hole's own diameter.")
+    if ss.touch_hole_rim:
+        c[1].number_input("Hole diameter (mm)", 5.0, 100.0, key="touch_hole_diameter", step=0.5)
+    if P is None or len(P) < 3:
+        if P is not None and len(P):
+            st.caption(f"{3 - len(P)} more point(s) to fit the circle.")
+        return
+    try:
+        h, f, warns = _hole_fit(P)
+    except Exception as exc:
+        st.error(f"No circle through these points: {exc}")
+        return
+    msg = (f"Circle through {len(P)} points: Ø {2 * f['radius'] * 1000:.1f} mm"
+           + (f", RMS {np.sqrt(np.mean(f['residuals'] ** 2)) * 1000:.2f} mm off it" if len(P) > 3 else ""))
+    if ss.board is not None:
+        x, y, z = ss.board.from_base(np.asarray(h["centre_base_m"]))
+        mx, my, _ = ss.board.from_base(ss.board.marker_middle_base())
+        msg += (f". Hole centre {z * 1000:.1f} mm above the board, over board point ({x:.0f}, {y:.0f}) mm, "
+                f"{x - mx:+.1f} mm right / {my - y:+.1f} mm up from the middle of the 4 markers")
+    if ss.hole is not None:
+        msg += f"; {np.linalg.norm(np.asarray(h['centre_base_m']) - ss.hole.centre) * 1000:.1f} mm from the hole in use"
+    st.success(msg + ".")
+    for w in warns:
+        st.warning(w)
+    st.button("Save as the hole", key="touch_hole_save", on_click=_hole_touch_save, type="primary",
+              help="Writes this PC's hole calibration (config/hole_calibration.local.yaml, the old one kept); the "
+                   "drawing uses it at once.")
+
+
+def _hole_fit(P):
+    ss = st.session_state
+    n = None
+    if ss.touch_hole_board_normal and ss.board is not None:
+        n = np.asarray(ss.board.T_base_drawing, float)[:3, 2]
+        n = n if n[2] >= 0 else -n
+    return touch_cal.hole_from_points(P, ss.touch_hole_depth / 1000, n,
+                                      ss.touch_hole_diameter if ss.touch_hole_rim else None)
+
+
+def _hole_touch_save() -> None:
+    import yaml
+    ss = st.session_state
+    try:
+        h, _, _ = _hole_fit(touch_cal.tips(ss.touch_hole, _pen_t()))
+        cal_store.save_on_pc("hole", yaml.safe_dump(h, sort_keys=False))
+        ss.touch_hole = []
+        state.flash("success", "Hole saved from the touched edge. The drawing uses it now.")
+    except Exception as exc:
+        state.flash("error", f"Could not save the hole: {exc}", exc)

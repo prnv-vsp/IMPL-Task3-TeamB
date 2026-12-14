@@ -197,20 +197,29 @@ def page() -> None:
         if ss.planned:
             _actions(demo)
             _live()
+            _plan_plot()
             _camera_overlay(demo)
+
+
+def job_settings() -> tuple[RcmSettings, str]:
+    """The settings the robot job runs with (settings() + the dry-run gap) and what they mean, for the job name."""
+    ss = st.session_state
+    rs, what = settings(), ""
+    if ss.dry_run:
+        rs.hover = float(ss.dry_gap_mm) / 1000
+        what += f" (dry run, {ss.dry_gap_mm:g} mm above the board)"
+    if ss.get("control") == "position":
+        what += f" (position control, pen {ss.depth_mm:g} mm in" + (
+            f", +{ss.depth_right:g} right / +{ss.depth_up:g} up per 10 mm" if ss.depth_right or ss.depth_up
+            else "") + ")"
+    return rs, what
 
 
 def _start_job(board, hole, strokes, robot_ip: str, name: str, sim_reset: bool = False) -> None:
     ss = st.session_state
     from ..robot.jobs import draw_job
-    rs = settings()
-    if ss.dry_run:
-        rs.hover = float(ss.dry_gap_mm) / 1000
-        name += f" (dry run, {ss.dry_gap_mm:g} mm above the board)"
-    if ss.get("control") == "position":
-        name += f" (position control, pen {ss.depth_mm:g} mm in" + (
-            f", +{ss.depth_right:g} right / +{ss.depth_up:g} up per 10 mm" if ss.depth_right or ss.depth_up
-            else "") + ")"
+    rs, what = job_settings()
+    name += what
     try:
         job = draw_job(board, hole, strokes, rs, config.pen_length(ss.setup, robot_ip), name=ss.drawing_name,
                        pen_xy=config.pen_tip_xy(ss.setup, robot_ip), control=ss.get("control", "impedance"))
@@ -392,3 +401,57 @@ def _camera_overlay(demo: bool) -> None:
                      caption=f"{f.source} · magenta: the drawing ({inside} points in view), orange: the drawing "
                              "circle, cyan: expected marker centres, red: the hole and the point below it")
         view()
+
+
+# ---------------------------------------------------------------- the planned path, plotted before drawing
+def _robot_start():
+    """(tip position, orientation) the robot job would start from: the robot's pose now (flange + the pen), or None
+    (not connected, or the sim: the plan then starts upright above the hole)."""
+    ss = st.session_state
+    from ..robot.pose import MONITOR
+    from ..robot.tcp_pivot import flange_pose
+    L = config.pen_length(ss.setup, ss.robot_ip)
+    if config.is_sim(ss.robot_ip) or MONITOR.raw is None or L is None:
+        return None
+    T = flange_pose(MONITOR.raw)
+    x, y = config.pen_tip_xy(ss.setup, ss.robot_ip)
+    return T[:3, :3] @ np.array([x, y, L]) + T[:3, 3], T[:3, :3]
+
+
+def _make_plot() -> None:
+    ss = st.session_state
+    from ..robot.plan_plot import png
+    from ..robot.rcm_plans import rcm_strokes_plan
+    board, hole, _ = state.active()
+    geom = config.geometry(board, hole)
+    L = config.pen_length(ss.setup, ss.robot_ip) or float(ss.setup["pen"].get("length_mm") or 300.0) / 1000
+    rs, what = job_settings()
+    start = _robot_start()
+    try:
+        plan = rcm_strokes_plan(geom, board, ss.planned[1], *(start or (None, None)), rs)
+        title = (f"{ss.drawing_name}{what}, pen {L * 1000:.1f} mm, "
+                 + ("from the robot's pose now" if start else "from upright above the hole"))
+        ss.plan_png = (ss.planned[0], what, start is not None, png(plan, board, hole, L, title))
+    except Exception as exc:
+        state.flash("error", f"Could not plot the plan: {exc}", exc)
+
+
+def _plan_plot() -> None:
+    """The plan the robot job will run (same settings, from the robot's pose now): tip, flange and pen in 3D,
+    speeds, height and tilt over time. Made on request (matplotlib takes a second)."""
+    ss = st.session_state
+    with st.expander("Planned path: pen tip, flange, pen through the hole"):
+        st.caption("What the robot will do, before it does it: the same plan as the robot job (motion settings, dry "
+                   "run), from the robot's current pose if it is connected. Check the flange speed (a low hole makes "
+                   "it swing fast) and that the tip stays above the board until the strokes.")
+        if importlib.util.find_spec("matplotlib") is None:
+            st.caption("Needs matplotlib (start_rcmdraw.sh installs it; or `.venv/bin/pip install matplotlib`).")
+            return
+        st.button("Plot the plan", on_click=_make_plot, disabled=busy())
+        got = ss.get("plan_png")
+        if got is None:
+            return
+        key, what, from_robot, data = got
+        if key != ss.planned[0] or what != job_settings()[1]:
+            st.caption("⚠ The drawing or the settings changed since this plot: plot again.")
+        st.image(data, width="stretch")
