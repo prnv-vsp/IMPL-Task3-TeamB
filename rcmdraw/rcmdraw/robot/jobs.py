@@ -134,6 +134,23 @@ START_MISMATCH_MM = 20.0     # commanded vs measured start pose: more is not sag
 START_MISMATCH_DEG = 5.0
 
 
+def reset_ee(robot, log) -> None:
+    """EE back to the nominal end effector. After an error inside a motion the robot can still be in "Move", and
+    set_EE is rejected there: stop the motion first. Never raises (it ran in a finally and hid the real error)."""
+    flat = np.eye(4).reshape(-1, order="F").tolist()
+    try:
+        robot.set_EE(flat)
+        return
+    except Exception:                                  # noqa: BLE001
+        pass
+    try:
+        if hasattr(robot, "stop"):
+            robot.stop()
+        robot.set_EE(flat)
+    except Exception as exc:                           # noqa: BLE001
+        log(f"EE frame not reset ({type(exc).__name__}: {exc}); every pen job sets it again before it moves")
+
+
 def ne_to_tip(state, F_T_tip) -> np.ndarray:
     """NE_T_EE for set_EE so that EE = the pen tip: set_EE is relative to the nominal end effector (NE) set in Desk
     (e.g. the Franka Hand, 103.4 mm), the TCP calibration measures from the flange. F_T_NE = F_T_EE * inv(NE_T_EE)."""
@@ -294,7 +311,7 @@ def run_draw(job: dict, update, log, stop) -> None:
         state = "done" if reason == "done" else ("stopped" if "user" in reason else "error")
         update(state=state, tool_down=False, message=reason, **({"progress": 1.0} if state == "done" else {}))
     finally:
-        robot.set_EE(np.eye(4).reshape(-1, order="F").tolist())
+        reset_ee(robot, log)
     return robot if reason == "done" else None        # the plan ended with the pen out of the hole: may go home
 
 
@@ -410,7 +427,7 @@ def run_touch_board(job: dict, update, log, stop) -> None:
             update(state="done", progress=1.0, touch=touch,
                    message=f"{sum(c is not None for c in res.contacts)} points touched")
     finally:
-        robot.set_EE(np.eye(4).reshape(-1, order="F").tolist())
+        reset_ee(robot, log)
     return robot if reason == "done" else None        # all points done, the pen back up: may go home
 
 
