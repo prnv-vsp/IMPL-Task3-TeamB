@@ -82,6 +82,36 @@ class AppTests(unittest.TestCase):
             self.assertEqual([e.value for e in at.error], [], f.name)
             self.assertIn("Strokes", self.metrics(at), f.name)
 
+    def test_dry_run_gap(self):
+        at = self.run_app()
+        self.assertEqual([n for n in at.number_input if n.key == "dry_gap_mm"], [])   # only with the dry run on
+        at.toggle(key="dry_run").set_value(True).run()
+        gap = at.number_input(key="dry_gap_mm")
+        self.assertEqual(gap.value, 20.0)
+        gap.set_value(5.0).run()
+        self.assertEqual([e.value for e in at.exception], [])
+        self.assertEqual(at.session_state["dry_gap_mm"], 5.0)
+
+    def test_position_control(self):
+        at = self.run_app()
+        self.assertEqual(at.session_state["control"], "impedance")
+        self.assertEqual([n for n in at.number_input if n.key == "depth_mm"], [])     # only with position control
+        at.radio(key="control").set_value("position").run()
+        depth = at.number_input(key="depth_mm")
+        self.assertEqual(depth.value, 0.0)
+        self.assertTrue(at.slider(key="force_n").disabled)
+        depth.set_value(0.2).run()
+        at.number_input(key="depth_right").set_value(0.1).run()
+        at.number_input(key="depth_up").set_value(0.1).run()
+        from rcmdraw.ui import drawing_page
+        with mock.patch.object(drawing_page.st, "session_state", at.session_state):
+            rs = drawing_page.settings()
+        self.assertAlmostEqual(rs.depth, 0.0002)
+        self.assertAlmostEqual(rs.depth_right, 0.01)
+        self.assertAlmostEqual(rs.depth_up, 0.01)
+        self.assertEqual([e.value for e in at.exception], [])
+        self.assertAlmostEqual(at.session_state["depth_mm"], 0.2)
+
     def test_simulate_and_stop(self):
         at = self.run_app()
         self.button(at, "Simulate").click().run()

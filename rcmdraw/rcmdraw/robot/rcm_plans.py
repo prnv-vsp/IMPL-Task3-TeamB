@@ -43,11 +43,20 @@ class RcmSettings:
     press_s: float = 0.3          # s to ramp the force up and down, standing still
     min_move_s: float = 0.6       # s: short moves take at least this long
     hover: float = 0.0            # m: dry run, everything this much more retracted, no contact, no force
+    depth_right: float = 0.0      # extra depth along the pen per metre to the right of the point below the hole
+    depth_up: float = 0.0         #   ... and per metre upwards (board UI frame; 0.01 = 0.1 mm more per 10 mm).
+                                  #   A plane, so the motion stays smooth: corrects a board that is lower on one side
     corner_cut: float = 0.0008    # m: rounded corners pass at most this far from the corner point
     a_lat: float = 0.5            # m/s^2 sideways in a corner arc
     a_tan: float = 0.5            # m/s^2 along the path
+    stroke_smooth_s: float = 0.05 # s: the progress along a stroke averaged over this window, so its start, stop and
+                                  #   corner slow-downs have no acceleration steps (jerk <= ~20 m/s^3); 0: as before
     approach_min_s: float = 1.5   # s: the free move from the start pose takes at least this long
     approach_rad_s: float = 0.4   # rad/s: mean turn rate of the free move
+    min_jerk_strokes: bool = False  # each stroke is one minimum-jerk move along its points (rest to rest, no
+                                    #   acceleration steps) instead of the constant-acceleration ramps of the smooth
+                                    #   path. For a line or a finely sampled smooth curve (e.g. a circle every
+                                    #   0.01 mm), not for corners: the direction would jump there.
 
 
 class RcmPlan:
@@ -110,7 +119,8 @@ def rcm_strokes_plan(geom: RcmGeometry, board: BoardGeometry, strokes: list[Stro
 
     def V(xy, lift):
         u, v = board.to_drawing(*xy)
-        return np.array([float(u), float(v), lift + rs.hover])
+        extra = rs.depth_right * (float(u) - cu) + rs.depth_up * (float(v) - cv)   # 0 below the hole
+        return np.array([float(u), float(v), lift + rs.hover - extra])
 
     def C(lift):
         return np.array([cu, cv, lift + rs.hover])
@@ -130,9 +140,11 @@ def rcm_strokes_plan(geom: RcmGeometry, board: BoardGeometry, strokes: list[Stro
         plan.wait(V(p0, rs.approach), rs.settle_s, stroke=i)
         plan.line(V(p0, rs.approach), V(p0, 0.0), rs.approach_speed, stroke=i)      # lands slowly
         plan.line(V(p0, 0.0), V(p0, d), 1.0, 0.0, push, min_t=rs.press_s, stroke=i)
-        if len(s.points) > 1:
+        if len(s.points) > 1 and rs.min_jerk_strokes:
+            plan.polyline([V(p, d) for p in s.points], rs.speed, push, push, min_t=mt, stroke=i)
+        elif len(s.points) > 1:
             plan.smooth([V(p, d) for p in s.points], rs.speed, push, push, stroke=i,
-                        max_cut=rs.corner_cut, a_lat=rs.a_lat, a_tan=rs.a_tan)
+                        max_cut=rs.corner_cut, a_lat=rs.a_lat, a_tan=rs.a_tan, smooth_s=rs.stroke_smooth_s)
         last = s.points[-1]
         plan.line(V(last, d), V(last, 0.0), 1.0, push, 0.0, min_t=rs.press_s, stroke=i)
         plan.line(V(last, 0.0), V(last, rs.lift), rs.vertical, min_t=mt, stroke=i)

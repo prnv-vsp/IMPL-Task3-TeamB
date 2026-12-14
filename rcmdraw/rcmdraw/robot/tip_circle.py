@@ -24,7 +24,9 @@ The pen: --pen-length (mm, flange face -> tip along the flange z axis) and --tip
 default from this PC's setup (pen.length_mm, pen.tip_offset_mm, as the TCP calibration saves them).
 
 Result: centre (base frame), radius / diameter, unit normal (pointing up, +z side), per-point residuals. Saved with
-the poses to config/tip_circle.local.yaml (not tracked). --save-hole also writes config/hole_calibration.local.yaml
+the poses to config/tip_circle.local.yaml (not tracked).
+The touched circle can be a bigger rim around the hole (e.g. the top of the tripod table): then give the hole's own
+diameter with --hole-diameter (the measured diameter is the rim's, it is only written as measured_diameter_mm). --save-hole also writes config/hole_calibration.local.yaml
 (format of hole_calibration/README.md) with the centre moved --depth-mm along -normal: the app's c is the centre of
 the narrowest section (our plate: its bottom face), so touching the TOP edge needs --depth-mm = plate thickness.
 A round tip touching an edge from inside reads the radius smaller by the tip radius; the centre is not affected.
@@ -199,18 +201,22 @@ def save(path: Path, Rs, ps, t, f) -> None:
     print(f"\nSaved {path}")
 
 
-def hole_yaml(f, depth_m: float, uncertainty_mm: float, normal=None) -> dict:
+def hole_yaml(f, depth_m: float, uncertainty_mm: float, normal=None, diameter_mm: float | None = None) -> dict:
     """The hole calibration (hole_calibration/README.md): centre moved depth_m along -normal. normal: the plate
-    normal to write (default: the circle's)."""
+    normal to write (default: the circle's). diameter_mm: the hole's diameter to write (the touched circle may be a
+    bigger rim around the hole, e.g. a tripod table top); None = not written, the app takes rcm_setup's."""
     n = f["normal"] if normal is None else np.asarray(normal, float) / np.linalg.norm(normal)
     c = f["centre"] - depth_m * n
-    return {"centre_base_m": [float(v) for v in c],
+    out = {"centre_base_m": [float(v) for v in c],
             "plate_normal_base": [float(v) for v in n],
             "uncertainty_mm": float(uncertainty_mm),
             "measured_diameter_mm": round(float(2 * f["radius"] * 1e3), 2),
             "source": f"tip_circle: pen tip on the hole edge, {depth_m * 1e3:.1f} mm down to the narrowest section, "
                       f"normal from the {'circle' if normal is None else 'board calibration'}, "
                       f"{time.strftime('%Y-%m-%d %H:%M:%S')}"}
+    if diameter_mm is not None:
+        out["diameter_mm"] = float(diameter_mm)
+    return out
 
 
 def board_normal() -> np.ndarray:
@@ -223,12 +229,36 @@ def board_normal() -> np.ndarray:
     return n if n[2] >= 0 else -n
 
 
-def save_hole(f, depth_m: float, uncertainty_mm: float, normal=None) -> Path:
+def save_hole(f, depth_m: float, uncertainty_mm: float, normal=None, diameter_mm: float | None = None) -> Path:
     import yaml
     from .. import config
+    from .rcm import Hole
+    d = hole_yaml(f, depth_m, uncertainty_mm, normal, diameter_mm)
+    hole = Hole.from_yaml(d, config.load_setup())             # what the app will read: check before writing
+    if config.HOLE.exists():
+        backup = config.HOLE.with_name(time.strftime("hole_calibration.before_%Y%m%d_%H%M%S.local.yaml"))   # not tracked
+        backup.write_text(config.HOLE.read_text())
+        print(f"Old hole calibration kept as {backup}")
     config.HOLE.parent.mkdir(parents=True, exist_ok=True)
-    config.HOLE.write_text(yaml.safe_dump(hole_yaml(f, depth_m, uncertainty_mm, normal), sort_keys=False))
+    config.HOLE.write_text(yaml.safe_dump(d, sort_keys=False))
+    c = hole.centre
     print(f"Hole calibration written to {config.HOLE}")
+    print(f"  RCM point (base frame) [m]: [{c[0]:+.5f}, {c[1]:+.5f}, {c[2]:+.5f}]   height z = {c[2] * 1e3:.1f} mm")
+    print(f"  hole diameter the app uses: {hole.diameter * 1e3:.1f} mm"
+          + ("" if diameter_mm is not None else "  (from rcm_setup: give --hole-diameter to set it)"))
+    b = None
+    try:
+        b = config.load_board()
+    except Exception as e:                                    # a broken board file must not stop the save
+        print(f"  (board calibration not read: {e})")
+    if b is not None and b.T_base_drawing is not None:
+        x, y, h = b.from_base(c)
+        print(f"  height above the board plane: {h * 1e3:.1f} mm, over board point ({x:.1f}, {y:.1f}) mm (UI mm)")
+        try:
+            mx, my, _ = b.from_base(b.marker_middle_base())
+            print(f"  that is {x - mx:+.1f} mm right, {my - y:+.1f} mm up from the middle of the 4 markers")
+        except Exception:
+            pass
     return config.HOLE
 
 
@@ -299,6 +329,9 @@ def main(argv=None) -> None:
                     help="--save-hole: use the board calibration's normal as the plate normal (plate parallel to the "
                          "board), not the circle's")
     ap.add_argument("--uncertainty-mm", type=float, default=1.0, help="--save-hole: uncertainty_mm written")
+    ap.add_argument("--hole-diameter", type=float, metavar="MM",
+                    help="--save-hole: the hole's diameter [mm] to write (the touched circle can be a bigger rim, "
+                         "e.g. the tripod table top; default: not written, rcm_setup's is used)")
     ap.add_argument("--selftest", action="store_true", help="no robot: synthetic poses, checks the maths")
     a = ap.parse_args(argv)
     if a.selftest:
@@ -318,7 +351,7 @@ def main(argv=None) -> None:
             n = board_normal()
             print(f"Plate normal from the board calibration: {np.round(n, 5).tolist()} "
                   f"({np.degrees(np.arccos(np.clip(n @ f['normal'], -1, 1))):.2f} deg from the circle's)")
-        save_hole(f, a.depth_mm / 1000.0, a.uncertainty_mm, n)
+        save_hole(f, a.depth_mm / 1000.0, a.uncertainty_mm, n, a.hole_diameter)
 
 
 if __name__ == "__main__":
