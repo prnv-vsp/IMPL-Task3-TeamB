@@ -32,6 +32,8 @@ class RobotState:
         self.O_T_EE = list(np.eye(4).ravel(order="F"))
         self.F_T_EE = list(np.eye(4).ravel(order="F"))
         self.O_F_ext_hat_K = [0.0] * 6
+        self.O_T_EE_c = list(self.O_T_EE)
+        self.control_command_success_rate = 1.0
 
 
 class Duration:
@@ -67,6 +69,16 @@ class _Control:
         return RobotState(self.robot.q), Duration(0.001)
 
     def writeOnce(self, cmd):
+        if isinstance(cmd, CartesianPose):                         # the arm holds still (comm test)
+            self.robot.cart_cmds = getattr(self.robot, "cart_cmds", 0) + 1
+            self.robot.cart_last = list(cmd.O_T_EE)
+            if cmd.motion_finished:
+                log = os.environ.get("FAKE_FRANKA_LOG")
+                if log:
+                    with open(log, "w") as f:
+                        json.dump({"cart_cmds": self.robot.cart_cmds, "ticks": self.ticks,
+                                   "held": self.robot.cart_last == RobotState(self.robot.q).O_T_EE_c}, f)
+            return
         self.robot.q = list(cmd.q)
         if cmd.motion_finished:
             log = os.environ.get("FAKE_FRANKA_LOG")
@@ -93,6 +105,9 @@ class Robot:
         pass
 
     def start_joint_position_control(self, mode):
+        return _Control(self)
+
+    def start_cartesian_pose_control(self, mode):
         return _Control(self)
 
     def set_cartesian_impedance(self, *a):

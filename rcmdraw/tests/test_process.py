@@ -62,6 +62,18 @@ class ProcessTests(unittest.TestCase):
         self.assertEqual(s.state, "stopped", s.message + " | " + " | ".join(s.log))
         self.assertLess(s.progress, 1.0)
 
+    def test_communication_test_holds_still(self):
+        with self.env():
+            r = ProcessRunner()
+            r.start({"kind": "comm_test", "robot_ip": "fake"})
+            s = wait(r)
+        self.assertEqual(s.state, "done", s.message + " | " + " | ".join(s.log))
+        self.assertIn("success rate min 1.00", s.message)
+        self.assertIn("fine: the PC and network keep up", s.message)
+        out = json.loads(self.log.read_text())
+        self.assertTrue(out["held"])                              # it commanded the pose the robot had
+        self.assertEqual(out["cart_cmds"], 5000)
+
     def test_unknown_job(self):
         with self.env():
             r = ProcessRunner()
