@@ -317,7 +317,9 @@ class AppTests(unittest.TestCase):
             at.text_input(key="rt_script_args").set_value("2").run()
             self.button(at, "Run as root").click().run()
         import os
-        self.assertEqual(started, [(rt_setup.TUNE, ["172.16.0.2", str(os.getpid())]), (rt_setup.TUNE, ["--undo"]),
+        from rcmdraw.robot import system
+        core = str(system.pick_core())
+        self.assertEqual(started, [(rt_setup.TUNE, ["172.16.0.2", str(os.getpid()), core]), (rt_setup.TUNE, ["--undo"]),
                                    (rt_setup.REPO / "setup_realtime.sh", ["2"])])
         at.selectbox(key="rt_script").set_value("Another script (path) …").run()
         at.text_input(key="rt_script_path").set_value("/no/such/script.sh").run()

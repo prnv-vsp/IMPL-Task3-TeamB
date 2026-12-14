@@ -27,9 +27,23 @@ def max_khz(core: int) -> int | None:
         return None
 
 
+def online() -> list[int]:
+    """All cores that are online, also those this process may not use now: tune_realtime.sh moves every process
+    (the app too) off the robot core, and the robot process pins itself there anyway."""
+    try:
+        text = (CPU / "online").read_text().strip()
+        out = set()
+        for part in text.split(","):
+            a, _, b = part.partition("-")
+            out.update(range(int(a), int(b or a) + 1))
+        return sorted(out)
+    except (OSError, ValueError):
+        return sorted(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else [0]
+
+
 def fast_cores() -> list[int]:
     """Cores with the highest max clock (the P-cores on a hybrid Intel CPU); all cores if unknown."""
-    cores = sorted(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else [0]
+    cores = online()
     clocks = {c: max_khz(c) for c in cores}
     if not any(clocks.values()):
         return cores
@@ -41,7 +55,7 @@ def pick_core(wanted: int | None = None) -> int | None:
     """The core for the robot process: `wanted` (or RCMDRAW_CPU, or 2) if it exists and is a fast core."""
     if not hasattr(os, "sched_getaffinity"):
         return None
-    allowed = os.sched_getaffinity(0)
+    allowed = set(online())
     env = os.environ.get("RCMDRAW_CPU")
     core = wanted if wanted is not None else int(env) if env and env.isdigit() else DEFAULT_CORE
     fast = fast_cores()
