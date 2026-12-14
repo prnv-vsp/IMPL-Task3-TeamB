@@ -17,7 +17,7 @@ ROBOT = ProcessRunner()                  # one robot: one runner for the whole a
 # draw it, so these are assigned to themselves at the start of every run (keep_widget_values).
 PERSIST = ("svg_choice", "diameter_mm", "dx_mm", "dy_mm", "force_n", "speed_mm_s", "lift_mm", "sim_speed",
            "dry_run", "dry_gap_mm", "control", "depth_mm", "depth_right", "depth_up", "live_cam", "cam_fps", "camera_source", "he_cx", "he_cy", "he_sq", "he_mk", "he_dict",
-           "he_legacy", "marker_mm", "robot_ip", "log_level", "log_filter",
+           "he_legacy", "marker_mm", "touch_inset_mm", "touch_f_stop", "robot_ip", "log_level", "log_filter",
            "log_follow")
 
 
@@ -28,6 +28,9 @@ def init() -> None:
     if "board" not in ss:
         reload_calibrations()
     ss.setdefault("robot_ip", "172.16.0.2")
+    ss.setdefault("touch_inset_mm", 30.0)     # touching the board automatically: 30 mm from the markers' inner corners
+    ss.setdefault("touch_f_stop", 3.0)        #   ... every descent stops at 3 N
+    ss.setdefault("touch_plate_off", False)
     ss.setdefault("marker_mm", 47.7)          # the 4 board markers (DICT_4X4, ids 0-3), measured 14 Dec: 47.7 mm
     ss.setdefault("camera_source", "auto")
     ss.setdefault("runner", PlaybackRunner())

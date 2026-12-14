@@ -252,4 +252,105 @@ def run_draw(job: dict, update, log, stop) -> None:
         robot.set_EE(np.eye(4).reshape(-1, order="F").tolist())
 
 
-JOBS = {"home": run_home, "draw": run_draw}
+# ---------------------------------------------------------------- touching the board
+TOUCH_MIN_START = 0.05        # m: the pen tip must start at least this far above the board (free moves above it)
+
+
+def touch_board_job(T_board, width_mm: float, height_mm: float, inset_mm: float, pen_length: float,
+                    pen_xy=(0.0, 0.0), f_stop: float = 3.0, speed_mm_s: float = 2.0, marker_mm: float = 0.0) -> dict:
+    """The JSON job for run_touch_board. T_board: the board frame from the camera calibration (4x4, base frame, m),
+    width / height: marker 0 -> 1 / 0 -> 3 (mm), inset_mm: the touch points this far from the markers' inner corners
+    (marker_mm: their edge) along the diagonals, pen_length / pen_xy: flange -> tip (m)."""
+    return {"kind": "touch_board", "T_board": np.asarray(T_board, float).tolist(), "width_mm": float(width_mm),
+            "height_mm": float(height_mm), "inset_mm": float(inset_mm), "marker_mm": float(marker_mm),
+            "pen_length_m": float(pen_length),
+            "pen_xy_m": [float(pen_xy[0]), float(pen_xy[1])], "f_stop": float(f_stop),
+            "speed_mm_s": float(speed_mm_s)}
+
+
+def run_touch_board(job: dict, update, log, stop) -> None:
+    """Touch the board with the pen tip at 4 points near the corners, position control (the robot's stiff joint
+    impedance controller follows the poses): above each point (from the camera's plane), the pen turned to point into
+    the board, down along the normal at speed_mm_s until the force is f_stop above its in-air value, back up. Contact
+    = where the force rise starts (touch.TouchPlan), so every point is measured at the same force. The hole plate must
+    be off: the arm moves freely 50 mm above the board. Result: update(touch=...) for the Calibration page."""
+    import pylibfranka as plf
+    from ..board import BoardGeometry
+    from .plans import _rot_error
+    from .pose_runner import as_T, run_pose_control
+    from .touch import HOVER, PlaneBoard, TouchPlan, corner_targets
+    board = PlaneBoard(job["T_board"])
+    g = BoardGeometry(width_mm=job["width_mm"], height_mm=job["height_mm"])
+    targets = corner_targets(g, job["inset_mm"], job.get("marker_mm", 0.0))
+    f_stop = float(job.get("f_stop", 3.0))
+
+    update(message="connecting to the robot (FCI)")
+    robot = connect(job["robot_ip"], log)
+    robot.set_joint_impedance(JOINT_IMPEDANCE)
+    F_T_tip = np.eye(4)
+    F_T_tip[:3, 3] = [*job.get("pen_xy_m", (0.0, 0.0)), job["pen_length_m"]]
+    robot.set_EE(ne_to_tip(robot.read_once(), F_T_tip).reshape(-1, order="F").tolist())   # O_T_EE = the pen tip
+    try:
+        s0 = robot.read_once()
+        T0, Tm = as_T(s0.O_T_EE_c), as_T(s0.O_T_EE)          # start at the last commanded pose (see run_draw)
+        d_mm = float(np.linalg.norm(Tm[:3, 3] - T0[:3, 3]) * 1000)
+        if d_mm > START_MISMATCH_MM:
+            raise RuntimeError(f"Not starting: the robot's last commanded pose is {d_mm:.0f} mm from the measured "
+                               "one (stale, end effector changed?). Go to home again, then touch.")
+        h0 = board.height(T0[:3, 3])
+        if h0 < TOUCH_MIN_START:
+            raise RuntimeError(f"Not starting: the pen tip is {h0 * 1000:.0f} mm above the board, at least "
+                               f"{TOUCH_MIN_START * 1000:.0f} mm needed (the moves between the points are "
+                               f"{HOVER * 1000:.0f} mm above it). Move the arm up or go home first.")
+        plan = TouchPlan(g, board, T0[:3, 3], T0[:3, :3], speed=job.get("speed_mm_s", 2.0) / 1000, travel=0.10,
+                         f_stop=f_stop, targets=targets)
+        names = [n for n, _ in plan.targets]
+        log(f"touching the board at {len(names)} points {job['inset_mm']:g} mm from the markers' inner corners "
+            f"(markers {job.get('marker_mm', 0.0):g} mm): "
+            + ", ".join(f"{n} ({x:.0f}, {y:.0f}) mm" for n, (x, y) in plan.targets)
+            + f" | pen {job['pen_length_m'] * 1000:.1f} mm, position control, down at {job.get('speed_mm_s', 2.0):g} "
+            f"mm/s, stop at {f_stop:g} N above the in-air force | pen turned "
+            f"{np.degrees(np.linalg.norm(_rot_error(plan.R1, plan.R0))):.0f}° to the board normal")
+        last = [0.0]
+
+        def observe(tau, pos, f):
+            last[0] = tau
+            plan.observe(tau, pos, f)
+
+        def finished():                                    # the last move up is over, held 0.3 s: at rest
+            return plan.done_at is not None and last[0] >= plan.done_at + 0.3
+
+        def on_status(t, tau, Tm, f_rel, stopping):
+            k = plan.current_target(tau)
+            n_done = len(plan._finished)                   # descents over (contact or not)
+            update(progress=min(n_done / len(names), 1.0), force_n=max(f_rel, 0.0),
+                   message="stopping" if stopping else f"touching {names[k]}" if k >= 0
+                   else f"moving ({n_done}/{len(names)} touched)")
+
+        update(message="moving above the first point", force_stop=f_stop)
+        reason, _ = run_pose_control(lambda: robot.start_cartesian_pose_control(plf.ControllerMode.JointImpedance),
+                                     plan, board.normal, f_stop + 5.0, stop.is_set, on_status, settle_s=0.3,
+                                     observe=observe, finished=finished,
+                                     force_check=lambda tau, f: plan.safety(tau, f, f_stop + 5.0, 4.0))
+        res = plan.result()
+        for name, c, h, fm in zip(res.names, res.contacts, res.heights_mm, res.forces_max):
+            log(f"{name}: " + (f"contact {h:+.2f} mm from the camera's plane at "
+                               f"{np.round(np.asarray(c) * 1000, 1).tolist()} mm" if c is not None else "no contact")
+                + f", force up to {fm:.1f} N")
+        touch = {"names": res.names, "contacts": [None if c is None else np.asarray(c, float).tolist()
+                                                  for c in res.contacts],
+                 "heights_mm": res.heights_mm, "forces_max": [float(f) for f in res.forces_max],
+                 "inset_mm": float(job["inset_mm"]), "f_stop": f_stop, "reason": reason}
+        if reason != "done":
+            update(state="stopped" if "user" in reason else "error", message=reason, touch=touch)
+        elif not res.ok:
+            update(state="error", touch=touch, message="fewer than 3 contacts: no plane (board lower than the "
+                                                       "camera says by more than 15 mm?)")
+        else:
+            update(state="done", progress=1.0, touch=touch,
+                   message=f"{sum(c is not None for c in res.contacts)} points touched")
+    finally:
+        robot.set_EE(np.eye(4).reshape(-1, order="F").tolist())
+
+
+JOBS = {"home": run_home, "draw": run_draw, "touch_board": run_touch_board}

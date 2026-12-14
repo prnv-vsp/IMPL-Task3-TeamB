@@ -10,6 +10,10 @@ plane with the nominal tool is right (Yash).
 
 TouchPlan is a plan for the loop (duration + plan(t) -> pos, R, push) that reacts to the force: the runner calls
 observe() every tick and the plan shortens a descent as soon as it has its contact.
+
+RCM-Draw (jobs.run_touch_board, Calibration page): the pen touches 4 points, each a set distance (30 mm) from a
+marker's inner corner along the diagonal towards the middle (corner_targets), placed with the camera's plane (PlaneBoard);
+the hole plate must be off.
 """
 from __future__ import annotations
 
@@ -28,6 +32,9 @@ OVERTRAVEL = 0.015     # m: give up when the TOOL is this far below the camera p
 LAG_ALLOWANCE = 0.050  # m the TARGET may go further down: with soft gains + joint friction the tool hangs 1-3 cm
                        # behind its target, so the spring needs the extra travel to build up the contact force
 BASELINE = 0.005       # m: force samples over the first 5 mm of the descent give the in-air value
+RAMP_S = 0.05          # s: each descent speeds up / brakes over this time (no velocity step: a step in the commanded
+                       # velocity is an acceleration spike, Franka's motion generator reflex); braking adds
+                       # speed * RAMP_S / 2 of travel (0.05 mm at 2 mm/s)
 REACH = 0.78           # m from the robot base: touch points further away are pulled in towards the centre
                        # (the FR3 reaches ~0.855 m; at the edge it cannot push, and the loop's safety stops at 0.85)
 
@@ -41,13 +48,72 @@ def touch_targets(g: BoardGeometry) -> list[tuple[str, tuple[float, float]]]:
     return out
 
 
+def corner_targets(g: BoardGeometry, inset_mm: float, marker_mm: float = 0.0) -> list[tuple[str, tuple[float, float]]]:
+    """(name, (x, y) in UI mm): one point per marker 0-3, inset_mm from the marker's inner corner (its corner towards
+    the middle of the board: the centre + marker_mm / 2 in x and y) along the diagonal towards the middle.
+    marker_mm 0: from the marker centres."""
+    c = np.array([g.width_mm / 2, g.height_mm / 2])
+    out = []
+    for i, p in g.marker_centres_mm().items():
+        p = np.asarray(p, float)
+        p = p + np.sign(c - p) * marker_mm / 2                 # the inner corner of the marker
+        d = c - p
+        L = float(np.linalg.norm(d))
+        if inset_mm >= L:
+            raise ValueError(f"{inset_mm:g} mm from the markers' inner corners is past the middle of the board "
+                             f"({L:.0f} mm)")
+        out.append((f"marker {i}", tuple(p + inset_mm * d / L)))
+    return out
+
+
+class PlaneBoard:
+    """The board interface TouchPlan needs, from a 4x4 board frame (base frame, m; z = normal, up): to_base(u, v, h),
+    height(p), normal, tool_rotation(R) = R turned the least so that the tool z (the pen, towards the tip) points
+    into the board."""
+
+    def __init__(self, T):
+        self.T = np.asarray(T, float)
+        self.normal = self.T[:3, 2]
+
+    def to_base(self, u, v, h=0.0):
+        return self.T[:3, 3] + self.T[:3, :3] @ np.array([u, v, h], float)
+
+    def height(self, p):
+        return float(self.normal @ (np.asarray(p, float) - self.T[:3, 3]))
+
+    def tool_rotation(self, R_now):
+        R_now = np.asarray(R_now, float)
+        z, target = R_now[:, 2], -self.normal
+        axis = np.cross(z, target)
+        s, c = float(np.linalg.norm(axis)), float(z @ target)
+        if s < 1e-9:
+            if c > 0:
+                return R_now
+            axis, s = R_now[:, 0], 1.0                     # upside down: half a turn about the tool x
+        return _rotvec_to_R(axis / s * np.arctan2(s, c)) @ R_now
+
+
 @dataclass
 class _Seg:
     a: np.ndarray
     b: np.ndarray
     duration: float
-    kind: str              # "move", "descend"
+    kind: str              # "move", "descend", "brake"
     target: int = -1
+    v: float = 0.0         # descend: speed; brake: the speed it brakes from (m/s)
+
+
+def _ramp(tau, R):
+    """Distance covered from rest at unit speed after tau, speeding up smoothly over R (velocity 3x^2 - 2x^3)."""
+    if tau >= R:
+        return tau - R / 2
+    x = tau / R
+    return R * (x ** 3 - x ** 4 / 2)
+
+
+def _ramp_speed(tau, R):
+    x = min(tau / R, 1.0)
+    return 3 * x ** 2 - 2 * x ** 3
 
 
 @dataclass
@@ -64,11 +130,14 @@ class TouchResult:
 
 class TouchPlan:
     def __init__(self, geometry: BoardGeometry, board, start_pos, R_start, speed=0.002, travel=0.15,
-                 f_contact=1.0, f_stop=3.0, near=0.03):
-        """near: m/s average for the last move down (HOVER -> APPROACH) before each descent."""
+                 f_contact=1.0, f_stop=3.0, near=0.03, targets=None, turn_rad_s=0.4):
+        """near: m/s average for the last move down (HOVER -> APPROACH) before each descent.
+        targets: [(name, (x, y) UI mm)], default touch_targets (centre + 25 % in from the corners).
+        turn_rad_s: mean turn rate while the tool turns to point into the board (during the first move)."""
         self.board, self.speed, self.f_contact, self.f_stop = board, speed, f_contact, f_stop
         self.R0 = np.asarray(R_start, float)
         self.R1 = board.tool_rotation(self.R0)
+        self.rot_s = max(1.5, 1.875 * float(np.linalg.norm(_rot_error(self.R1, self.R0))) / turn_rad_s)
         self.n = board.normal
         def B(xy, h):
             u, v = geometry.to_drawing(*xy)
@@ -76,7 +145,7 @@ class TouchPlan:
 
         self.targets = []
         centre = np.array([geometry.width_mm / 2, geometry.height_mm / 2])
-        for name, xy in touch_targets(geometry):
+        for name, xy in (targets if targets is not None else touch_targets(geometry)):
             xy = np.asarray(xy, float)
             if np.linalg.norm(B(xy, HOVER)) > REACH:              # out of reach: move it towards the centre
                 lo, hi = 0.0, 1.0                                  # fraction of the way to the centre
@@ -95,12 +164,13 @@ class TouchPlan:
             pos = b
 
         first = self.targets[0][1]
-        move(B(first, 0.10), travel, 1.5)
+        move(B(first, 0.10), travel, self.rot_s)
         for k, (_, xy) in enumerate(self.targets):
             move(B(xy, HOVER), travel)
             move(B(xy, APPROACH), near)
             end = B(xy, -(OVERTRAVEL + LAG_ALLOWANCE))
-            segs.append(_Seg(pos, end, (APPROACH + OVERTRAVEL + LAG_ALLOWANCE) / speed, "descend", k))
+            segs.append(_Seg(pos, end, (APPROACH + OVERTRAVEL + LAG_ALLOWANCE) / speed + RAMP_S / 2, "descend", k,
+                             speed))
             pos = end
             move(B(xy, HOVER), 0.03)                          # replaced by a retract from the stop point
         move(B(self.targets[-1][1], 0.10), 0.05)
@@ -132,10 +202,16 @@ class TouchPlan:
         i = self._index(t)
         s = self.segs[i]
         x = min(max((t - self._t0[i]) / s.duration, 0.0), 1.0) if s.duration > 0 else 1.0
-        a = x if s.kind == "descend" else _min_jerk(x)              # descents at constant speed
-        r = _min_jerk(min(t / 1.5, 1.0))
+        r = _min_jerk(min(t / self.rot_s, 1.0))
         R = _rotvec_to_R(r * _rot_error(self.R1, self.R0)) @ self.R0
-        return s.a + a * (s.b - s.a), R, 0.0
+        tau = min(max(t - self._t0[i], 0.0), s.duration)
+        if s.kind in ("descend", "brake"):                          # descents at constant speed, smooth ends
+            L = float(np.linalg.norm(s.b - s.a))
+            if L < 1e-12:
+                return s.a.copy(), R, 0.0
+            dist = s.v * _ramp(tau, RAMP_S) if s.kind == "descend" else s.v * (tau - _ramp(tau, RAMP_S))
+            return s.a + min(dist / L, 1.0) * (s.b - s.a), R, 0.0
+        return s.a + _min_jerk(x) * (s.b - s.a), R, 0.0
 
     def current_target(self, t) -> int:
         s = self.segs[self._index(t)]
@@ -194,11 +270,17 @@ class TouchPlan:
                     s_c = float(S[j])
             order = np.argsort(S)
             self.contacts[k] = np.array([np.interp(s_c, S[order], P[order, c]) for c in range(3)])
-        # stop the descent here: hold this point, then the retract (next segment) starts from it
+        # stop the descent here: brake smoothly (RAMP_S), then the retract (next segment) starts from there
         x, _, _ = self(t)
         s = self.segs[i]
-        s.b, s.duration = x, max(t - self._t0[i], 1e-3)
-        self.segs[i + 1].a = x
+        tau = t - self._t0[i]
+        v = s.v * _ramp_speed(tau, RAMP_S)
+        d = (s.b - s.a) / max(float(np.linalg.norm(s.b - s.a)), 1e-12)
+        s.b, s.duration = x, max(tau, 1e-3)
+        stop = x + d * v * RAMP_S / 2
+        self.segs.insert(i + 1, _Seg(x, stop, RAMP_S, "brake", s.target, v))
+        self._t0.insert(i + 1, 0.0)
+        self.segs[i + 2].a = stop
         self._retime(i + 1, self._t0[i] + s.duration)
 
     def excess_force(self, t, f_normal):
@@ -207,7 +289,7 @@ class TouchPlan:
         off by several N while the arm moves fast or turns with an unmodelled tool)."""
         i = self._index(t)
         s = self.segs[i]
-        if s.kind != "descend" or s.target not in self._base:
+        if s.kind not in ("descend", "brake") or s.target not in self._base:
             return None
         return float(f_normal) - self._base[s.target]
 
@@ -219,7 +301,7 @@ class TouchPlan:
         several N while it moves fast or turns (the robot's own collision detection still watches them)."""
         i = self._index(t)
         s = self.segs[i]
-        if s.kind == "descend":
+        if s.kind in ("descend", "brake"):
             e = self.excess_force(t, f_normal)
             if e is not None and e > descent_limit:
                 return f"{e:.1f} N above the in-air value while touching {self.targets[s.target][0]} " \
