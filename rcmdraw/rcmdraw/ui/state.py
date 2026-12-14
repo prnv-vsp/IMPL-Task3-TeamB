@@ -86,6 +86,17 @@ def active():
     return board, config.demo_hole(board, ss.setup), True
 
 
+def pen_fields() -> dict:
+    """The hole and the pen for a home / pull-out job ({} if the pen length is not measured: then not checked)."""
+    from ..robot.jobs import pen_fields as fields
+    ss = st.session_state
+    L = config.pen_length(ss.setup, ss.get("robot_ip", ""))
+    if L is None:
+        return {}
+    board, hole, _ = active()
+    return fields(board, hole, L, config.pen_tip_xy(ss.setup, ss.get("robot_ip", "")))
+
+
 def geometry():
     board, hole, demo = active()
     return board, config.geometry(board, hole), demo
