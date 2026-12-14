@@ -6,7 +6,7 @@ import streamlit as st
 
 from .. import camera, config
 from ..robot import home
-from ..robot.pose import MONITOR
+from ..robot.pose import MONITOR, RETRY_S
 from ..robot.rcm import Hole
 from . import state
 
@@ -61,12 +61,16 @@ def _connection() -> None:
 
     @st.fragment(run_every=0.5 if MONITOR.running else None)
     def pose():
-        if MONITOR.error:
-            st.error(f"Robot: {MONITOR.error}")
-            return
         p = MONITOR.pose
         if p is None:
-            st.caption("Connecting …" if MONITOR.running else "Not connected.")
+            if MONITOR.paused:
+                st.info("A robot job is running: it has the robot now (one FCI client at a time). The live pose "
+                        "comes back by itself when the job ends.")
+            elif MONITOR.running and MONITOR.error:
+                st.warning(f"Connection lost, reconnecting every {RETRY_S:.0f} s (Desk: FCI on? network?): "
+                           f"{MONITOR.error}")
+            else:
+                st.caption("Connecting …" if MONITOR.running else "Not connected.")
             return
         with st.container(border=True):
             c = st.columns(3)
