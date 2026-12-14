@@ -40,7 +40,7 @@ def _read(path: Path) -> str:
 def _cpus(text: str) -> set[int]:
     """'0-2,5' -> {0, 1, 2, 5}."""
     out = set()
-    for part in filter(None, text.replace(" ", "").split(",")):
+    for part in filter(None, "".join(text.split()).split(",")):        # no spaces, tabs, newlines
         a, _, b = part.partition("-")
         if a.isdigit() and (not b or b.isdigit()):
             out.update(range(int(a), int(b or a) + 1))
@@ -120,6 +120,28 @@ def nic_items(ip: str, core: int | None = None) -> list[Item]:
     return out
 
 
+def processes_on(core: int, root: Path = Path("/")) -> list[str]:
+    """User programs allowed on `core` (kernel threads, which have no command line, do not count; nor does a
+    process pinned to that core alone: the robot process)."""
+    out = []
+    for d in (root / "proc").glob("[0-9]*"):
+        try:
+            if not (d / "cmdline").read_bytes():
+                continue
+            status = (d / "status").read_text()
+        except OSError:
+            continue
+        name, cpus = "", set()
+        for line in status.splitlines():
+            if line.startswith("Name:"):
+                name = line.split(":", 1)[1].strip()
+            elif line.startswith("Cpus_allowed_list:"):
+                cpus = _cpus(line.split(":", 1)[1])
+        if core in cpus and cpus != {core}:
+            out.append(name or d.name)
+    return sorted(out)
+
+
 def check(core: int | None = None, root: Path = Path("/"), robot_ip: str | None = None) -> list[Item]:
     """What of the real-time setup this PC has now. root: for tests (a fake / with proc/, sys/, etc/).
     robot_ip: also check the network card the robot is reached through."""
@@ -184,7 +206,11 @@ def check(core: int | None = None, root: Path = Path("/"), robot_ip: str | None 
     irqs = irqs_on(core, root)
     items.append(Item(f"No device interrupts on core {core}", not irqs,
                       "none" if not irqs else f"{len(irqs)} (IRQ {', '.join(irqs[:8])}{' …' if len(irqs) > 8 else ''})",
-                      "" if not irqs else "irqaffinity / irqbalance (setup_realtime.sh, then reboot)", optional=True))
+                      "" if not irqs else "Tune this PC"))
+    others = processes_on(core, root)
+    items.append(Item(f"Core {core} kept free of other processes", not others,
+                      "free" if not others else f"{len(others)} processes may run there (e.g. {', '.join(others[:4])})",
+                      "" if not others else "Tune this PC"))
 
     if robot_ip and root == Path("/"):
         items.extend(nic_items(robot_ip, core))

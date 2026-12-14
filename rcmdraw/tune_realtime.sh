@@ -1,13 +1,16 @@
 #!/usr/bin/env bash
 # Tunes this PC for the FR3's 1 kHz loop, for this session (all of it resets at reboot): the settings of a
 # colleague's start-realtime.sh. The Robot page runs it as root (pkexec); by hand:
-#   sudo ./tune_realtime.sh [ROBOT_IP] [APP_PID]     # APP_PID: the running app (gets memlock / rtprio limits)
+#   sudo ./tune_realtime.sh [ROBOT_IP] [APP_PID] [CORE]   # APP_PID: the running app (gets memlock / rtprio limits)
+#                                                         # CORE: the robot core (default 2), kept free
 #   sudo ./tune_realtime.sh --undo                   # the values from before the last run
 # Run it with the robot idle: the network link may drop for a moment.
 #   - CPU governor performance on every core
 #   - no CPU sleep states (waking from one made the robot's answers late)
 #   - the robot's network card hands over every packet at once (rx-usecs 0), no energy saving (EEE off)
 #   - memlock unlimited, rtprio 99 for the app (its robot process inherits them)
+#   - the robot core to itself, without a reboot: every other process and every device interrupt moved to the
+#     other cores (new processes inherit that); only the robot process pins itself there
 #   - then a ping test to the robot: 1000 packets at 1 kHz (want: 0 % loss, max about 0.4 ms)
 [ "$(id -u)" -eq 0 ] || { echo "Run as root: sudo ./tune_realtime.sh"; exit 1; }
 SAVE=/var/backups/rcmdraw-realtime/session-before
@@ -23,6 +26,13 @@ if [ "$1" = "--undo" ]; then
         while read -r f v; do echo "$v" > "$f" 2>/dev/null; done < "$SAVE/cstates"
         echo "CPU sleep states: as before"
     fi
+    ALL="0-$(( $(nproc --all) - 1 ))"
+    for p in /proc/[0-9]*; do taskset -apc "$ALL" "${p#/proc/}" > /dev/null 2>&1; done
+    if [ -f "$SAVE/irqs" ]; then
+        while read -r f v; do echo "$v" > "$f" 2>/dev/null; done < "$SAVE/irqs"
+    fi
+    systemctl start irqbalance 2>/dev/null
+    echo "Processes and interrupts: on all cores again"
     if [ -f "$SAVE/nic" ]; then
         read -r NIC RX EEE < "$SAVE/nic"
         [ -n "$RX" ] && ethtool -C "$NIC" rx-usecs "$RX" 2>/dev/null && echo "$NIC: rx-usecs $RX again"
@@ -34,6 +44,9 @@ fi
 
 ROBOT="${1:-172.16.0.2}"
 APP_PID="$2"
+CORE="${3:-2}"
+LAST=$(( $(nproc --all) - 1 ))
+OTHERS=$(seq 0 "$LAST" | grep -vx "$CORE" | paste -sd, -)
 NIC=$(ip route get "$ROBOT" 2>/dev/null | sed -n 's/.* dev \([^ ]*\).*/\1/p')
 
 # ---------------------------------------------------------------- what the PC has now (for --undo)
@@ -52,6 +65,9 @@ fi
 echo "$BOOT" > "$SAVE/boot_id"
 if [ ! -f "$SAVE/cstates" ]; then               # (also for a save of this boot from before this was added)
     for f in $SLEEP; do [ -f "$f" ] && echo "$f $(cat "$f")"; done > "$SAVE/cstates"
+fi
+if [ ! -f "$SAVE/irqs" ]; then
+    for f in /proc/irq/[0-9]*/smp_affinity_list; do echo "$f $(cat "$f")"; done > "$SAVE/irqs"
 fi
 
 # ---------------------------------------------------------------- tune
@@ -75,6 +91,19 @@ if [ -n "$APP_PID" ]; then
     prlimit --pid "$APP_PID" --memlock=unlimited:unlimited --rtprio=99:99 \
         && echo "App (pid $APP_PID): memlock unlimited, rtprio 99" || echo "WARNING: prlimit on pid $APP_PID failed"
 fi
+# The robot core to itself: irqbalance would move interrupts back, so it pauses until --undo or a reboot.
+systemctl stop irqbalance 2>/dev/null
+MOVED=0; KEPT=0
+for f in /proc/irq/[0-9]*/smp_affinity_list; do
+    echo "$OTHERS" > "$f" 2>/dev/null && MOVED=$((MOVED + 1)) || KEPT=$((KEPT + 1))
+done
+echo "Interrupts: $MOVED moved off core $CORE ($KEPT fixed to a core, e.g. per-CPU timers: they stay)"
+N=0
+for p in /proc/[0-9]*; do
+    pid=${p#/proc/}
+    taskset -apc "$OTHERS" "$pid" > /dev/null 2>&1 && N=$((N + 1))
+done
+echo "Processes: $N moved off core $CORE (kernel threads bound to a core stay); the robot process pins itself there"
 echo "Governor: $(sort -u $GOVS | paste -sd, -)  (want: performance)"
 
 if [ -n "$NIC" ]; then

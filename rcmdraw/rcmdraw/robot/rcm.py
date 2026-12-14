@@ -22,14 +22,17 @@ So every planned pose passes through c by construction. All lengths in metres, a
 from __future__ import annotations
 
 from dataclasses import dataclass
+import math
 from pathlib import Path
 
 import numpy as np
 
 
+# Called every tick of the 1 kHz loop: written out for 3-vectors (np.cross / np.linalg.norm / np.eye cost several
+# microseconds each on such tiny arrays; the loop must answer the robot well within 1 ms).
 def _unit(v) -> np.ndarray:
     v = np.asarray(v, float)
-    n = float(np.linalg.norm(v))
+    n = math.sqrt(float(v @ v))
     if n < 1e-12:
         raise ValueError("Zero vector has no direction.")
     return v / n
@@ -38,13 +41,17 @@ def _unit(v) -> np.ndarray:
 def min_rotation(a, b) -> np.ndarray:
     """The smallest rotation that turns direction a onto direction b (3x3)."""
     a, b = _unit(a), _unit(b)
-    v = np.cross(a, b)
-    c = float(a @ b)
+    a0, a1, a2 = float(a[0]), float(a[1]), float(a[2])
+    b0, b1, b2 = float(b[0]), float(b[1]), float(b[2])
+    c = a0 * b0 + a1 * b1 + a2 * b2
     if c < -1 + 1e-9:                                   # opposite: turn 180 deg about any axis normal to a
-        k = _unit(np.cross(a, [1.0, 0, 0]) if abs(a[0]) < 0.9 else np.cross(a, [0, 1.0, 0]))
+        k = _unit(np.cross(a, [1.0, 0, 0]) if abs(a0) < 0.9 else np.cross(a, [0, 1.0, 0]))
         return 2 * np.outer(k, k) - np.eye(3)
-    K = np.array([[0, -v[2], v[1]], [v[2], 0, -v[0]], [-v[1], v[0], 0]])
-    return np.eye(3) + K + K @ K / (1 + c)
+    x, y, z = a1 * b2 - a2 * b1, a2 * b0 - a0 * b2, a0 * b1 - a1 * b0          # v = a x b
+    f = 1.0 / (1.0 + c)                                 # R = I + [v]x + [v]x^2 / (1 + c)
+    return np.array([[1 - f * (y * y + z * z), -z + f * x * y, y + f * x * z],
+                     [z + f * x * y, 1 - f * (x * x + z * z), -x + f * y * z],
+                     [-y + f * x * z, x + f * y * z, 1 - f * (x * x + y * y)]])
 
 
 def axis_distance(T, c) -> float:
@@ -52,7 +59,8 @@ def axis_distance(T, c) -> float:
     T = np.asarray(T, float)
     z, p = T[:3, 2], T[:3, 3]
     d = np.asarray(c, float) - p
-    return float(np.linalg.norm(d - (d @ z) * z))
+    e = d - float(d @ z) * z
+    return math.sqrt(float(e @ e))
 
 
 def hole_clearance(tilt, diameter, thickness, shaft_diameter, fillet=0.0) -> float:
@@ -231,7 +239,8 @@ class RcmGeometry:
 
     def insertion(self, u, v) -> float:
         """Distance from c to the tip on the board along the pen (m)."""
-        return float(np.linalg.norm(self.board_point(u, v) - self.c))
+        d = self.board_point(u, v) - self.c
+        return math.sqrt(float(d @ d))
 
     def tilt(self, u, v) -> float:
         """Angle of the pen against the board normal."""

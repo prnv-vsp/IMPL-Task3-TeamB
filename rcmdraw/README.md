@@ -39,7 +39,7 @@ camera, simulation, robot library and real-time, and creates the double-click la
 
 ```bash
 ./setup_pc.sh                # again any time; ./setup_pc.sh --fresh rebuilds the .venv
-sudo ./tune_realtime.sh      # robot PC, every session (or the Robot page: Tune this PC): governor, no CPU
+sudo ./tune_realtime.sh      # robot PC, every session (or the Robot page: Tune this PC): core 2 to itself, governor, no CPU
                              # sleep, network card, limits, ping test; undo: sudo ./tune_realtime.sh --undo
 sudo ./setup_realtime.sh     # robot PC only, optional, once: real-time permissions, CPU performance, core 2 isolated
                              # (saves the old settings first; undo: sudo ./restore_realtime.sh; then reboot)

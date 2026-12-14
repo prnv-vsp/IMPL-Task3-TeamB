@@ -77,8 +77,19 @@ class CheckTests(unittest.TestCase):
                 (root / "proc" / "irq" / irq / "effective_affinity_list").write_text(cores + "\n")
             self.assertEqual(rt_setup.nic_irq_cores("enp88s0", root), {"130": {2}, "131": {0}})
 
+    def test_other_processes_on_the_robot_core(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            for pid, name, cpus, cmd in (("10", "streamlit", "0-1,3", b"python\0"), ("11", "firefox", "0-7", b"ff\0"),
+                                         ("12", "robot", "2", b"python\0"), ("13", "kworker/2:1", "2-3", b"")):
+                (root / "proc" / pid).mkdir(parents=True)
+                (root / "proc" / pid / "cmdline").write_bytes(cmd)
+                (root / "proc" / pid / "status").write_text(f"Name:\t{name}\nCpus_allowed_list:\t{cpus}\n")
+            self.assertEqual(rt_setup.processes_on(2, root), ["firefox"])   # not: off it, the robot, kernel threads
+
     def test_cpu_lists(self):
         self.assertEqual(rt_setup._cpus("0-2,5"), {0, 1, 2, 5})
+        self.assertEqual(rt_setup._cpus("\t0-7\n"), set(range(8)))
         self.assertEqual(rt_setup._cpus(""), set())
 
 

@@ -166,7 +166,9 @@ def _run_script() -> None:
 
 def _tune(undo: bool = False) -> None:
     ss = st.session_state
-    args = ["--undo"] if undo else [str(ss.robot_ip).strip(), str(os.getpid())]
+    from ..robot import system
+    core = system.pick_core()
+    args = ["--undo"] if undo else [str(ss.robot_ip).strip(), str(os.getpid()), str(core if core is not None else 2)]
     try:
         rt_setup.RUN.start(rt_setup.TUNE, args)
         state.log(f"Real-time setup: tune_realtime.sh {' '.join(args)} as root (pkexec)")
