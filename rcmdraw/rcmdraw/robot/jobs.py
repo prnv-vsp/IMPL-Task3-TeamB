@@ -253,7 +253,7 @@ def run_draw(job: dict, update, log, stop) -> None:
             del forces[:-300]
             update(progress=min(tau / plan.duration, 1.0), message=msg, stroke_index=max(k, 0),
                    tool_xy_mm=(x, y), tool_down=touching, force_n=max(info["axial_n"], 0.0),
-                   trace=[list(s) for s in trace],
+                   trace=trace,                           # the same lists, only appended to
                    lateral_force_n=max(info["lateral_n"], 0.0), rcm_error_mm=info["rcm_mm"], forces=list(forces))
 
         from .rcm_runner import RunLog

@@ -64,3 +64,54 @@ class ProcessTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class WireTests(unittest.TestCase):
+    """STATUS messages: the growing lists (log, forces, drawn trace) go as deltas; the UI side rebuilds the same
+    status. Sending must stay cheap with a long trace (it holds the GIL: the 1 kHz loop waits meanwhile)."""
+
+    def _send(self, wire, s, ui):
+        import json
+        from rcmdraw.robot.process import apply
+        return apply(ui, json.loads(json.dumps(wire.message(s), default=float)))
+
+    def test_the_ui_gets_the_same_status(self):
+        import numpy as np
+        from rcmdraw.contracts import RunStatus
+        from rcmdraw.robot.process import FORCES_KEEP, Wire
+        wire, s, ui = Wire(), RunStatus(state="running"), RunStatus(state="running", log=["start Draw"])
+        trace, forces = [], []
+        s.trace = trace
+        for k in range(40):                                   # 40 messages, 4 strokes
+            if k % 10 == 0:
+                trace.append([])
+            trace[-1].extend((float(k), float(j)) for j in range(30))
+            forces.extend((round(k * 0.1 + j * 0.02, 3), np.float64(1.0 + j)) for j in range(5))
+            s.forces = list(forces[-300:])
+            s.log.append(f"line {k}")
+            s.tool_xy_mm, s.progress = (np.float64(k), 2.0), k / 40
+            ui = self._send(wire, s, ui)
+        self.assertEqual(ui.trace, [[tuple(p) for p in seg] for seg in trace])
+        self.assertEqual(ui.log, ["start Draw"] + [f"line {k}" for k in range(40)])
+        self.assertEqual(ui.forces, [tuple(map(float, f)) for f in forces][-FORCES_KEEP:])
+        self.assertEqual((ui.tool_xy_mm, ui.progress), ((39.0, 2.0), 39 / 40))
+        s.forces = [(0.02, 3.0)]                              # a new series (time starts again)
+        ui = self._send(wire, s, ui)
+        self.assertEqual(ui.forces, [(0.02, 3.0)])
+
+    def test_sending_stays_cheap_with_a_long_trace(self):
+        import time
+        from rcmdraw.contracts import RunStatus
+        from rcmdraw.robot.process import Wire
+        wire, s = Wire(), RunStatus(state="running", log=["x" * 200] * 20)
+        s.trace = [[(float(i), 1.0) for i in range(3000)]]
+        s.forces = [(i * 0.02, 1.0) for i in range(300)]
+        wire.message(s)                                       # the first message carries it all once
+        worst = 0.0
+        for k in range(50):
+            s.trace[0].extend((3000.0 + 5 * k + j, 1.0) for j in range(5))
+            s.forces = s.forces[5:] + [(6.0 + k * 0.1 + j * 0.02, 1.0) for j in range(5)]
+            t0 = time.perf_counter()
+            wire.message(s)
+            worst = max(worst, time.perf_counter() - t0)
+        self.assertLess(worst, 0.0003, f"{worst * 1000:.2f} ms with the lock (and the GIL) held")
