@@ -61,6 +61,28 @@ def pin(core: int | None) -> str:
         return f"could not pin to CPU {core}: {exc}"
 
 
+def cpu_now(core: int | None) -> str:
+    """The loop core's clock now and the hottest CPU temperature: is the CPU throttling (heat, power limit)?"""
+    out = []
+    if core is not None:
+        try:
+            cur = int((CPU / f"cpu{core}" / "cpufreq" / "scaling_cur_freq").read_text())
+            top = max_khz(core)
+            out.append(f"core {core} at {cur / 1e6:.2f} GHz" + (f" of {top / 1e6:.1f}" if top else ""))
+        except (OSError, ValueError):
+            pass
+    temps = []
+    for z in Path("/sys/class/thermal").glob("thermal_zone*"):
+        try:
+            if (z / "type").read_text().strip() in ("x86_pkg_temp", "TCPU", "coretemp"):
+                temps.append(int((z / "temp").read_text()) / 1000)
+        except (OSError, ValueError):
+            pass
+    if temps:
+        out.append(f"CPU {max(temps):.0f} °C")
+    return ", ".join(out) or "CPU clock / temperature unknown"
+
+
 def isolated() -> set[int]:
     """Cores the kernel keeps free of other processes (isolcpus, set by setup_realtime.sh)."""
     try:
@@ -76,7 +98,11 @@ def isolated() -> set[int]:
 
 def lock_memory() -> str:
     """mlockall: all memory of this process stays in RAM, now and later (no page fault stalls the 1 kHz loop).
-    Allowed by `memlock unlimited` (setup_realtime.sh). Returns a line for the job log."""
+    Allowed by `memlock unlimited` (setup_realtime.sh). Returns a line for the job log.
+    OFF unless RCMDRAW_MLOCK=1: on the lab PC (14 Dec) it doubled the loop's computing time (0.15 -> 0.35 ms) and
+    more packets were lost: with MCL_FUTURE every allocation of Python's malloc is faulted in at once."""
+    if os.environ.get("RCMDRAW_MLOCK") != "1":
+        return "memory not locked (off; RCMDRAW_MLOCK=1 to lock it)"
     import ctypes
     import ctypes.util
     import resource

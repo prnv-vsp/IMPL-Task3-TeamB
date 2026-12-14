@@ -146,11 +146,14 @@ def ne_to_tip(state, F_T_tip) -> np.ndarray:
 
 def timing(runlog) -> str:
     """One short line: did the PC keep the 1 kHz loop (late ticks = lost packets)?"""
+    from . import system
+    cores = os.sched_getaffinity(0) if hasattr(os, "sched_getaffinity") else set()
+    cpu = system.cpu_now(next(iter(cores)) if len(cores) == 1 else None)   # throttled by heat / power limit?
     late = runlog.late
     if not late:
-        return "timing: no late ticks (every tick within 1.5 ms)"
+        return f"timing: no late ticks (every tick within 1.5 ms) | {cpu}"
     return (f"TIMING: {len(late)} late ticks, longest {max(ms for _, ms in late):.1f} ms, last at "
-            + ", ".join(f"{t:.2f} s ({ms:.1f} ms)" for t, ms in late[-4:]) + ": the PC was late (lost packets)")
+            + ", ".join(f"{t:.2f} s ({ms:.1f} ms)" for t, ms in late[-4:]) + f": the PC was late (lost packets) | {cpu}")
 
 
 def run_draw(job: dict, update, log, stop) -> None:
