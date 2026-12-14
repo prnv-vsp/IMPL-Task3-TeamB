@@ -52,7 +52,8 @@ def load(path: Path | None = None) -> dict:
     return {"q_deg": list(DEFAULT_DEG), "source": "Franka ready pose (default)", "stamp": None}
 
 
-def save(q_deg, source: str, path: Path = CONFIG) -> dict:
+def save(q_deg, source: str, path: Path | None = None) -> dict:
+    path = CONFIG if path is None else path              # looked up now: a test can point CONFIG elsewhere
     data = {"q_deg": [round(v, 2) for v in check(q_deg)], "source": source,
             "stamp": time.strftime("%Y-%m-%d %H:%M:%S")}
     Path(path).parent.mkdir(parents=True, exist_ok=True)

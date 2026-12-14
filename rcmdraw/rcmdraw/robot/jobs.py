@@ -32,14 +32,15 @@ def connect(ip: str, log):
     return robot
 
 
-def run_home(job: dict, update, log, stop) -> None:
+def run_home(job: dict, update, log, stop, robot=None) -> None:
     """Joint move to the home pose (robot/home.py: this PC's, else the team's): the robot's own joint position controller, a slow
-    minimum-jerk path, a smooth stop on Stop."""
+    minimum-jerk path, a smooth stop on Stop. robot: an open connection (after a draw or touch job), else connect."""
     import pylibfranka as plf
     from . import home
     from .joint_move import MinJerkPath, check, duration
-    update(message="connecting to the robot (FCI)")
-    robot = connect(job["robot_ip"], log)
+    if robot is None:
+        update(message="connecting to the robot (FCI)")
+        robot = connect(job["robot_ip"], log)
     robot.set_joint_impedance(JOINT_IMPEDANCE)
     q0 = np.asarray(robot.read_once().q, float)
     target = home.load()
@@ -285,6 +286,7 @@ def run_draw(job: dict, update, log, stop) -> None:
         update(state=state, tool_down=False, message=reason, **({"progress": 1.0} if state == "done" else {}))
     finally:
         robot.set_EE(np.eye(4).reshape(-1, order="F").tolist())
+    return robot if reason == "done" else None        # the plan ended with the pen out of the hole: may go home
 
 
 # ---------------------------------------------------------------- touching the board
@@ -400,6 +402,22 @@ def run_touch_board(job: dict, update, log, stop) -> None:
                    message=f"{sum(c is not None for c in res.contacts)} points touched")
     finally:
         robot.set_EE(np.eye(4).reshape(-1, order="F").tolist())
+    return robot if reason == "done" else None        # all points done, the pen back up: may go home
 
 
 JOBS = {"home": run_home, "draw": run_draw, "touch_board": run_touch_board}
+HOME_AFTER = ("draw", "touch_board")   # these go home afterwards when their plan finished (not after a stop or a
+                                       # reflex: the pen may still be in the hole or on the board)
+
+
+def go_home_after(job: dict, robot, update, log, stop, status) -> None:
+    """After a draw / touch job whose plan finished: joint move to the home pose on the same connection. The job's
+    result (state, message) stays; the message tells whether the arm got home."""
+    if robot is None or job.get("kind") not in HOME_AFTER or not job.get("home_after", True):
+        return
+    state, message, progress = status.state, status.message, status.progress
+    log("going to the home pose")
+    update(state="running", message=f"{message}; going to the home pose", progress=0.0)
+    run_home(job, update, log, stop, robot=robot)
+    home = "back at the home pose" if status.state == "done" else "stopped on the way home"
+    update(state=state, message=f"{message}; {home}", progress=progress)

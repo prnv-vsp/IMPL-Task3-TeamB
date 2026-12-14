@@ -19,7 +19,7 @@ detection, tool station and gripper.
 | `rcmdraw/robot/touch_cal.py` | Board plane and hole from points touched with the pen tip (Calibration page): plane through 3+ board points replaces the camera's height and tilt (kept as the board file's `touch` section), circle through 3+ points on the hole edge moved down to the narrowest section | new |
 | `rcmdraw/robot/plan_plot.py`, `draw_cli.py` | Plot of a planned drawing (tip, flange, pen through the hole; speeds, height, tilt): Drawing page and `draw_cli --plot`. `draw_cli`: draw without the UI (Yash) | new |
 | `rcmdraw/robot/playback.py` | "Simulate" in the UI: plays the plan back (no robot, no physics) | new |
-| `rcmdraw/robot/process.py`, `jobs.py` | Robot jobs in their own real-time process (as in EraseBot); job "home": joint move to the home pose | EraseBot, reworked |
+| `rcmdraw/robot/process.py`, `jobs.py` | Robot jobs in their own real-time process (as in EraseBot); job "home": joint move to the home pose; a draw or touch job whose plan finished goes home afterwards (not after a Stop or a reflex: the pen may still be in the hole or on the board) | EraseBot, reworked |
 | `rcmdraw/handeye.py` | Hand-eye calibration (flange -> camera) with a ChArUco board as target (Calitar print: 10 x 7 squares, 23.6 mm squares, 17.2 mm markers as printed, DICT_5X5), OpenCV calibrateHandEye | new |
 | `rcmdraw/camera.py` | The one D435, shared by the live view and the calibrations | new |
 | `rcmdraw/config.py`, `layout.py`, `preview.py` | Setup and calibration files (demo setup without them), placing the SVG in the drawing circle, board preview | new |
