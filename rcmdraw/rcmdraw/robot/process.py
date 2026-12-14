@@ -7,7 +7,10 @@ the UI starts
 
 and talks to it over pipes:
     stdin  : the job (one JSON line), then "stop" to end the motion smoothly
-    stdout : "STATUS <json>" ~10 times a second
+    stdout : "STATUS <json>" ~10 times a second: the small fields, and of the growing lists (log, forces, drawn
+             trace) only what is new (Wire). Serialising the whole status took up to 4 ms with a long trace, all the
+             time holding the GIL: the 1 kHz loop answered late, the robot lost packets (reflexes like
+             cartesian_motion_generator_joint_acceleration_discontinuity at a smooth command).
 A crash of the robot process never takes the UI down; ProcessRunner then reports the last lines of its stderr.
 """
 from __future__ import annotations
@@ -21,7 +24,7 @@ import sys
 import threading
 import time
 import traceback
-from dataclasses import asdict, replace
+from dataclasses import fields, replace
 
 from ..contracts import RunStatus
 
@@ -42,6 +45,53 @@ def job_env(job: dict) -> dict:
 
 
 STATUS_EVERY_S = 0.1
+FORCES_KEEP = 500             # (t, N) samples the UI keeps for the force plot
+GROWING = ("log", "forces", "trace")
+
+
+class Wire:
+    """Robot process side: the STATUS message from a RunStatus, the growing lists as deltas since the last one.
+    Called with the status lock held: only copies what is new (cheap), JSON is made outside the lock."""
+
+    def __init__(self):
+        self.n_log, self.t_force, self.n_trace = 0, float("-inf"), []
+
+    def message(self, s: RunStatus) -> dict:
+        d = {f.name: getattr(s, f.name) for f in fields(RunStatus) if f.name not in GROWING}
+        d["log_add"] = list(s.log[self.n_log:])
+        self.n_log = len(s.log)
+        forces = s.forces
+        if forces and forces[-1][0] < self.t_force:                 # a new series (time went back): start over
+            d["forces_reset"], self.t_force = True, float("-inf")
+        new = [f for f in forces[-FORCES_KEEP:] if f[0] > self.t_force]
+        if new:
+            self.t_force = new[-1][0]
+        d["forces_add"] = new
+        add = []
+        for i, seg in enumerate(s.trace):
+            if i == len(self.n_trace):
+                self.n_trace.append(0)
+            n = len(seg)
+            if n > self.n_trace[i]:
+                add.append([i, list(seg[self.n_trace[i]:n])])
+                self.n_trace[i] = n
+        d["trace_add"] = add
+        return d
+
+
+def apply(status: RunStatus, d: dict) -> RunStatus:
+    """UI side: a STATUS message onto the last status -> the new status (the lists are new objects)."""
+    log_ = status.log + list(d.pop("log_add", []))
+    forces = [] if d.pop("forces_reset", False) else list(status.forces)
+    forces = (forces + [tuple(f) for f in d.pop("forces_add", [])])[-FORCES_KEEP:]
+    trace = [list(seg) for seg in status.trace]
+    for i, pts in d.pop("trace_add", []):
+        while len(trace) <= i:
+            trace.append([])
+        trace[i].extend(tuple(p) for p in pts)
+    d["tool_xy_mm"] = tuple(d["tool_xy_mm"]) if d.get("tool_xy_mm") else None
+    known = {f.name for f in fields(RunStatus)}
+    return RunStatus(**{k: v for k, v in d.items() if k in known}, log=log_, forces=forces, trace=trace)
 
 
 # ---------------------------------------------------------------- UI side
@@ -62,9 +112,9 @@ class ProcessRunner:
         proc_ref: list = []                    # the robot accepts one FCI client at a time: the live pose lets go
         if str(job.get("robot_ip", "")).strip() == str(MONITOR.ip or "").strip():   # until the job has ended
             MONITOR.pause_while(lambda: not proc_ref or proc_ref[0].poll() is None)
-        self.name, self._stderr, self._seen = name or job["kind"], [], 0
+        self.name, self._stderr = name or job["kind"], []
         log.info("start robot job %s: %s", self.name, json.dumps(job))
-        with self._lock:
+        with self._lock:                                   # the robot process' log follows this line
             self._status = RunStatus(state="running", message="starting the robot process", log=[f"start {self.name}"])
         self._proc = subprocess.Popen([sys.executable, "-m", "rcmdraw.robot.process"], cwd=PACKAGE_ROOT,
                                       stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
@@ -83,15 +133,12 @@ class ProcessRunner:
                 continue
             if line.startswith("STATUS "):
                 d = json.loads(line[7:])
-                d["tool_xy_mm"] = tuple(d["tool_xy_mm"]) if d.get("tool_xy_mm") else None
-                d["forces"] = [tuple(f) for f in d.get("forces", [])]
-                d["trace"] = [[tuple(p) for p in seg] for seg in d.get("trace", [])]
-                new = RunStatus(**d)
+                added = list(d.get("log_add", []))
                 with self._lock:
-                    old_state, self._status = self._status.state, new
-                for text in new.log[self._seen:]:
+                    old_state = self._status.state
+                    new = self._status = apply(self._status, d)
+                for text in added:
                     (log.error if text.startswith("Traceback") else log.info)("[%s] %s", self.name, text)
-                self._seen = len(new.log)
                 if new.state != old_state:
                     (log.error if new.state == "error" else log.info)("[%s] %s: %s", self.name, new.state, new.message)
             elif line.strip():
@@ -120,7 +167,8 @@ class ProcessRunner:
 
     def status(self) -> RunStatus:
         with self._lock:
-            return replace(self._status, log=list(self._status.log), forces=list(self._status.forces))
+            return replace(self._status, log=list(self._status.log), forces=list(self._status.forces),
+                           trace=[list(seg) for seg in self._status.trace])
 
     def stop(self) -> None:
         p = self._proc
@@ -175,9 +223,12 @@ def main():
         with lock:
             status.log.append(text)
 
+    wire = Wire()
+
     def send():
         with lock:
-            text = json.dumps(asdict(status), default=float)
+            d = wire.message(status)                   # only what is new: the GIL is free again within ~0.1 ms
+        text = json.dumps(d, default=float)
         sys.stdout.write(f"STATUS {text}\n")
         sys.stdout.flush()
 
