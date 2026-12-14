@@ -161,9 +161,15 @@ def report(core: int | None = None) -> tuple[list[str], list[str]]:
                     "(communication_constraints_violation). Fix for good:  sudo ./setup_realtime.sh")
     iso = isolated()
     facts.append(f"isolated cores {sorted(iso) if iso else 'none'}")
-    if core is not None and core not in iso:
-        warn.append(f"Core {core} is not isolated: other processes and interrupts can run on it. "
-                    f"sudo ./setup_realtime.sh {core}, then reboot.")
+    if core is not None and core not in iso:              # no isolcpus: kept free at runtime (Tune this PC)?
+        from .rt_setup import irqs_on, processes_on
+        procs, irqs = processes_on(core), irqs_on(core)
+        if not procs and not irqs:
+            facts.append(f"core {core} kept free (Tune this PC)")
+        else:
+            warn.append(f"Core {core} is shared: {len(procs)} other programs and {len(irqs)} device interrupts may "
+                        f"run on it. Robot page: Tune this PC (until reboot), or sudo ./setup_realtime.sh {core} "
+                        "and reboot (for good).")
     fast = fast_cores()
     if core is not None and fast and core not in fast:
         warn.append(f"Core {core} is not one of the fast cores {fast}.")

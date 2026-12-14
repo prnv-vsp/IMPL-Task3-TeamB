@@ -166,11 +166,14 @@ def timing(runlog) -> str:
     from . import system
     cores = os.sched_getaffinity(0) if hasattr(os, "sched_getaffinity") else set()
     cpu = system.cpu_now(next(iter(cores)) if len(cores) == 1 else None)   # throttled by heat / power limit?
+    calc = sorted(row[-1] * 1000 for row in getattr(runlog, "last", []) if row[-1] == row[-1])
+    if calc:                                       # our time from readOnce to writeOnce (budget: ~0.4 ms)
+        cpu += f" | our compute (last {len(calc)} ticks) median {calc[len(calc) // 2]:.2f} ms, max {calc[-1]:.2f} ms"
     late = runlog.late
     if not late:
-        return f"timing: no late ticks (every tick within 1.5 ms) | {cpu}"
-    return (f"TIMING: {len(late)} late ticks, longest {max(ms for _, ms in late):.1f} ms, last at "
-            + ", ".join(f"{t:.2f} s ({ms:.1f} ms)" for t, ms in late[-4:]) + f": the PC was late (lost packets) | {cpu}")
+        return f"timing: {cpu} | no late ticks (every tick within 1.5 ms)"
+    return (f"TIMING: {cpu} | {len(late)} late ticks, longest {max(ms for _, ms in late):.1f} ms, last at "
+            + ", ".join(f"{t:.2f} s ({ms:.1f} ms)" for t, ms in late[-4:]) + ": the PC was late (lost packets)")
 
 
 def run_draw(job: dict, update, log, stop) -> None:
