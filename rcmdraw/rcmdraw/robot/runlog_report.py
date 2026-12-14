@@ -100,12 +100,12 @@ def ticks(d, n: int = 40) -> list[str]:
     if np.isfinite(dz).any():
         out.append(f"force control shift dz: last 300 ticks {np.nanmin(dz):+.1f} .. {np.nanmax(dz):+.1f} µm, "
                    f"largest step {np.nanmax(np.abs(np.diff(dz))):.3f} µm per tick")
-    out.append("     t    per_ms  speed_mm/s  acc_m/s2  rot_acc  lag_mm  success  calc_ms  wait_ms   dz_um  "
+    out.append("     t    per_ms  speed_mm/s  acc_m/s2  rot_acc  lag_mm  success  calc_ms  wait_ms  after_ms   dz_um  "
                "rob_acc  rob_rot  ddq_step")
     def row(k):
         return (f"{t[k]:9.3f} {per[k]:6.2f} {v[k] * 1000:11.3f} {acc[k]:9.3f} {alpha[k]:8.2f} "
                 f"{np.linalg.norm(L[k, 5:8] - P[k]) * 1000:7.2f} {rate[k]:8.3f} {calc[k]:8.3f} {wait[k]:8.3f} "
-                f"{dz[k]:7.1f} {r_acc[k]:8.3f} {r_alpha[k]:8.3f} {jmax[k] * 1e-3:9.4f}")
+                f"{after[k]:9.3f} {dz[k]:7.1f} {r_acc[k]:8.3f} {r_alpha[k]:8.3f} {jmax[k] * 1e-3:9.4f}")
     shown = set(range(max(len(L) - n, 0), len(L)))
     marks = {k_acc: "our largest acceleration"}
     if np.isfinite(r_acc).any():
