@@ -143,10 +143,12 @@ class CartesianLimiter:
         return self.last, self.v, self.a
 
     def limit(self, T_want: np.ndarray, state) -> np.ndarray:
-        (p0, R0), dP, ddP = self._accepted(state)
         f = T_want.tolist()
-        pw = (f[0][3], f[1][3], f[2][3])
-        Rw = (*f[0][:3], *f[1][:3], *f[2][:3])
+        return self.limit_pr((f[0][3], f[1][3], f[2][3]), (*f[0][:3], *f[1][:3], *f[2][:3]), state)
+
+    def limit_pr(self, pw, Rw, state) -> np.ndarray:
+        """limit() with the wanted pose as position (3) and rotation (row-major 9) floats."""
+        (p0, R0), dP, ddP = self._accepted(state)
         pp, Rp = self.want_last if self.want_last is not None else (p0, R0)
         # the plan's velocity, plus the pull back: where the plan was last tick vs what the robot accepted
         v_want = tuple((pw[k] - pp[k]) / DT + GAIN * (pp[k] - p0[k]) for k in range(3))

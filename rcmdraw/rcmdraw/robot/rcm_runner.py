@@ -41,6 +41,8 @@ STATUS_EVERY = 20           # ticks between status callbacks
 REST_DQ = 0.005             # rad/s: every joint slower than this (~1.5 mm/s at 0.3 m; joint velocity noise ~1e-3) ...
 REST_S = 0.1                # ... for this long: the arm is at rest, the motion may be finished
 HOLD_MAX_S = 3.0            # s: finish anyway after holding the last pose this long
+TABLE_DT = 0.001            # s: without force control and RCM feedback the pose depends on the plan time only: it
+                            # is computed before the motion for every ms (the 1 kHz loop then only looks it up)
 
 
 @dataclass
@@ -104,6 +106,25 @@ class RunLog:
                    f"had gone on by itself after a lost command)" if self.limited else ""))
 
 
+def pose_table(plan: RcmPlan) -> np.ndarray:
+    """The commanded pose for plan time k * TABLE_DT, k = 0 .. past the end: rows of R (row-major 9) and p (3) --
+    the same poses the loop computes without force control and RCM feedback."""
+    n = int(np.ceil(plan.duration / TABLE_DT)) + 2
+    tab = np.empty((n, 12))
+    for k in range(n):
+        tau = min(k * TABLE_DT, plan.duration)
+        virt = plan.virtual_at(tau)
+        if virt is None:
+            pos, R, _ = plan(tau)
+        else:
+            (u, v, lift), _ = virt
+            T = plan.geom.pose(u, v, lift)
+            pos, R = T[:3, 3], T[:3, :3]
+        tab[k, :9] = np.asarray(R, float).ravel()
+        tab[k, 9:] = pos
+    return tab
+
+
 def run_rcm_plan(ctrl_start, plan: RcmPlan, stop_requested, push_n: float | None, safety: Safety = None,
                  on_status=None, settle_s: float = 0.5, runlog: RunLog | None = None,
                  force_gain: float | None = None,
@@ -131,6 +152,7 @@ def run_rcm_plan(ctrl_start, plan: RcmPlan, stop_requested, push_n: float | None
     if push_n is not None and push_n > 0:
         limiter = ContactForceLimiter(height=lambda lift: float(lift), normal=1.0, target=push_n,
                                       **({} if force_gain is None else {"gain": force_gain}))
+    table = pose_table(plan) if limiter is None and safety.rcm_gain <= 0 else None   # before the motion starts
     ctrl = ctrl_start()
     t, i, reason = 0.0, 0, "done"
     first = True
@@ -212,28 +234,39 @@ def run_rcm_plan(ctrl_start, plan: RcmPlan, stop_requested, push_n: float | None
 
         tau, done = clock.step(t, dt)
         tau = min(tau, plan.duration)
-        virt = plan.virtual_at(tau)
         dz = 0.0
-        if virt is None:                                        # free approach above the plate
-            pos, R, _ = plan(tau)
-            Tc = np.eye(4)
-            Tc[:3, :3], Tc[:3, 3] = R, pos
-        else:
-            (u, v, lift), _ = virt
-            if limiter is not None and force_along == "normal":
-                cos_t = float(-geom.direction(u, v) @ n_board)  # the planned tip height above the board: lift * cos
-                dz = float(limiter(lift * cos_t, abs(float(F @ n_board)), dt))   # > 0: further up along the normal
-                h0, h1 = NORMAL_FADE                            # the shift fades out smoothly with the height
-                x = min(max((lift * cos_t - h0) / (h1 - h0), 0.0), 1.0)
-                w = 1.0 - x ** 3 * (10 - 15 * x + 6 * x ** 2)
-                # the axis from c through the shifted tip; above h1 exactly the planned pose (the same pose: tip
-                # below c), so the switch is seamless and never near c
-                Tc = geom.pose_at_tip(geom.tip(u, v, lift) + w * dz * n_board) if w > 0.0 else geom.pose(u, v, lift)
+        if table is not None:                                   # looked up (linear between the ms)
+            x = tau / TABLE_DT
+            k = min(int(x), len(table) - 2)
+            f = min(x - k, 1.0)
+            r0, r1 = table[k:k + 2].tolist()
+            q = [a + f * (b - a) for a, b in zip(r0, r1)]
+            Rw, pw = tuple(q[:9]), tuple(q[9:])
+        else:                                                   # computed: force control / RCM feedback
+            virt = plan.virtual_at(tau)
+            if virt is None:                                    # free approach above the plate
+                pos, R, _ = plan(tau)
+                Tc = np.eye(4)
+                Tc[:3, :3], Tc[:3, 3] = R, pos
             else:
-                if limiter is not None:
-                    dz = float(limiter(lift, f_ax, dt))         # > 0: retracted further along the axis
-                Tc = geom.pose(u, v, lift + dz)
-            Tc[:3, 3] += corr
+                (u, v, lift), _ = virt
+                if limiter is not None and force_along == "normal":
+                    cos_t = float(-geom.direction(u, v) @ n_board)   # the planned tip height above the board
+                    dz = float(limiter(lift * cos_t, abs(float(F @ n_board)), dt))   # > 0: further up the normal
+                    h0, h1 = NORMAL_FADE                        # the shift fades out smoothly with the height
+                    x = min(max((lift * cos_t - h0) / (h1 - h0), 0.0), 1.0)
+                    w = 1.0 - x ** 3 * (10 - 15 * x + 6 * x ** 2)
+                    # the axis from c through the shifted tip; above h1 exactly the planned pose (the same pose: tip
+                    # below c), so the switch is seamless and never near c
+                    Tc = (geom.pose_at_tip(geom.tip(u, v, lift) + w * dz * n_board) if w > 0.0
+                          else geom.pose(u, v, lift))
+                else:
+                    if limiter is not None:
+                        dz = float(limiter(lift, f_ax, dt))     # > 0: retracted further along the axis
+                    Tc = geom.pose(u, v, lift + dz)
+                Tc[:3, 3] += corr
+            q = Tc.tolist()
+            Rw, pw = (*q[0][:3], *q[1][:3], *q[2][:3]), (q[0][3], q[1][3], q[2][3])
         finish = False
         if done:                                                # the plan is over: finish only once at rest
             if t_hold is None:
@@ -245,7 +278,7 @@ def run_rcm_plan(ctrl_start, plan: RcmPlan, stop_requested, push_n: float | None
                 log.events.append(f"{t:.2f} s: at rest after holding {t - t_hold:.2f} s" if rest_s >= REST_S
                                   else f"{t:.2f} s: finished after {HOLD_MAX_S:g} s, arm still moving")
         n_lim = rate.limited
-        Ts = rate.limit(Tc, state)                              # continuous for the robot after a lost command
+        Ts = rate.limit_pr(pw, Rw, state)                       # continuous for the robot after a lost command
         if rate.limited > n_lim and len(log.limited) < 1000:
             log.limited.append(t)
         if i == 0:
@@ -261,7 +294,7 @@ def run_rcm_plan(ctrl_start, plan: RcmPlan, stop_requested, push_n: float | None
 
         if i % LOG_EVERY == 0:
             log.t.append(t), log.plan_t.append(tau)
-            log.tip.append(T[:3, 3].copy()), log.target.append(Tc[:3, 3].copy())
+            log.tip.append(T[:3, 3].copy()), log.target.append(np.array(pw))
             log.rcm_mm.append(rcm), log.axial_n.append(ax_rel), log.lateral_n.append(lat_rel)
             log.lift_offset_mm.append(dz * 1000), log.stroke.append(plan.stroke_at(tau))
             log.rcm_corr_mm.append(float(np.linalg.norm(corr)) * 1000)
