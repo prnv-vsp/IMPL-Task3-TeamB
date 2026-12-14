@@ -51,7 +51,7 @@ def load_setup(path: Path | None = None, local: Path | None = None) -> dict:
     for k in ("draw_circle", "hole", "pen", "camera"):
         d.setdefault(k, {})
         d[k] = d[k] or {}
-    d["draw_circle"].setdefault("default_mm", 150.0)
+    d["draw_circle"].setdefault("default_mm", 100.0)
     d["draw_circle"].setdefault("max_mm", 200.0)
     if local is None:
         _from_records(d)

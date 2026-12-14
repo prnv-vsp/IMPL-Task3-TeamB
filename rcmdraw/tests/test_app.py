@@ -60,7 +60,7 @@ class AppTests(unittest.TestCase):
         self.assertTrue(any("Demo setup" in i.value for i in at.info))
         m = self.metrics(at)
         self.assertEqual(m["Strokes"], "6")
-        self.assertEqual(m["Max tilt"], "18.8°")
+        self.assertEqual(m["Max tilt"], "12.8°")                           # 100 mm circle, hole 220 mm up
         self.assertTrue(any("inside the limits" in s.value for s in at.success))
 
     def test_size_shift_and_reset(self):
@@ -132,7 +132,7 @@ class AppTests(unittest.TestCase):
         self.calibrate()
         at = self.run_app()
         self.assertFalse(any("Demo setup" in i.value for i in at.info))
-        self.assertEqual(self.metrics(at)["Max tilt"], "18.4°")       # 225 mm instead of 220 mm
+        self.assertEqual(self.metrics(at)["Max tilt"], "12.5°")       # 100 mm circle, 225 mm instead of 220 mm
         at = self.run_app("Calibration")
         self.assertTrue(any("225.0 mm above the board" in c.value for c in at.caption))
         self.assertTrue(any("450.0 × 300.0 mm" in s.value for s in at.success))
