@@ -30,7 +30,7 @@ from .rcm_plans import RcmPlan
 
 LOG_EVERY = 10              # ticks between run-log samples (10 ms)
 STATUS_EVERY = 20           # ticks between status callbacks
-REST_DQ = 0.002             # rad/s: every joint slower than this (~0.6 mm/s at 0.3 m) ...
+REST_DQ = 0.005             # rad/s: every joint slower than this (~1.5 mm/s at 0.3 m; joint velocity noise ~1e-3) ...
 REST_S = 0.1                # ... for this long: the arm is at rest, the motion may be finished
 HOLD_MAX_S = 3.0            # s: finish anyway after holding the last pose this long
 
