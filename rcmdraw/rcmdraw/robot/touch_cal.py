@@ -88,12 +88,29 @@ def board_with_touched_plane(board: dict, P, t, method: str = "") -> dict:
     return out
 
 
+HOLE_UNCERTAINTY_MIN_MM = 0.1    # the centre from touched points: never trusted better than this
+HOLE_UNCERTAINTY_3_MM = 0.3      # with exactly 3 points the circle fits exactly: no residuals to judge by
+
+
+def hole_uncertainty_mm(f, n_points: int) -> float:
+    """How far the true centre may be from the fitted one (mm): the points' RMS distance from the circle (how
+    exactly the tip sat on the edge), at least HOLE_UNCERTAINTY_MIN_MM. The planner keeps this much more room
+    between the shaft and the hole edge: a fixed 1 mm left no tilt at all for our Ø19 shaft in the Ø21 hole."""
+    if n_points <= 3:
+        return HOLE_UNCERTAINTY_3_MM
+    rms = float(np.sqrt(np.mean(np.asarray(f["residuals"], float) ** 2))) * 1000
+    return round(max(HOLE_UNCERTAINTY_MIN_MM, rms), 2)
+
+
 def hole_from_points(P, depth_m: float, normal=None, diameter_mm: float | None = None,
-                     uncertainty_mm: float = 1.0) -> tuple[dict, dict, list[str]]:
+                     uncertainty_mm: float | None = None) -> tuple[dict, dict, list[str]]:
     """(hole calibration dict, circle fit, warnings) from tip points on the hole's edge. depth_m: from the touched
     edge down to the narrowest section along the plate normal (touched the top edge of our plate: its thickness).
-    normal: the plate normal to use (e.g. the board's), else the circle's."""
+    normal: the plate normal to use (e.g. the board's), else the circle's. uncertainty_mm: None = from the fit
+    (hole_uncertainty_mm)."""
     f = fit_circle(P)
+    if uncertainty_mm is None:
+        uncertainty_mm = hole_uncertainty_mm(f, len(P))
     w = circle_warnings(f, np.asarray(P, float))
     if normal is not None:
         w = [x for x in w if "--board-normal" not in x]      # the board normal is used already

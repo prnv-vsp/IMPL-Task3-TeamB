@@ -852,7 +852,9 @@ def _hole_touch() -> None:
         st.error(f"No circle through these points: {exc}")
         return
     msg = (f"Circle through {len(P)} points: Ø {2 * f['radius'] * 1000:.1f} mm"
-           + (f", RMS {np.sqrt(np.mean(f['residuals'] ** 2)) * 1000:.2f} mm off it" if len(P) > 3 else ""))
+           + (f", RMS {np.sqrt(np.mean(f['residuals'] ** 2)) * 1000:.2f} mm off it" if len(P) > 3 else "")
+           + f"; centre ±{h['uncertainty_mm']:.2f} mm (the planner keeps that much more room in the hole"
+           + ("; 4+ points tell how exact it is" if len(P) <= 3 else "") + ")")
     if ss.board is not None:
         x, y, z = ss.board.from_base(np.asarray(h["centre_base_m"]))
         mx, my, _ = ss.board.from_base(ss.board.marker_middle_base())
