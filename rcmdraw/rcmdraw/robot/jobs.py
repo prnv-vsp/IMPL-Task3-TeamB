@@ -80,15 +80,23 @@ CARTESIAN_IMPEDANCE = [3000.0, 3000.0, 3000.0, 300.0, 300.0, 300.0]
 RUN_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "logs", "runs")
 
 
-CONTROL_MODES = ("impedance", "position")
+CONTROL_MODES = ("position", "admittance", "impedance")
+ADMITTANCE_GAIN = 0.001       # m/s per N: force control along the pen on the stiff joint controller (the contact is
+                              # ~5-20 N/mm there, vs ~3 N/mm through the Cartesian impedance: the default 0.004 would
+                              # make the loop ring: 4 N stop on a 50 N/mm contact in the test, 0.001 holds 1 N)
+ADMITTANCE_DEPTH = 0.0001     # m: planned depth into the board while drawing with "admittance": the force control
+                              # only presses while the plan is below the surface; it takes the pen deeper from there
 
 
 def draw_job(board, hole, strokes, rs, pen_length: float, safety=None, name: str = "drawing",
              pen_xy=(0.0, 0.0), control: str = "position") -> dict:
     """The JSON job for run_draw from the app's objects (BoardGeometry, Hole, [Stroke], RcmSettings, Safety).
     pen_length / pen_xy: flange -> tip in the flange frame (m), from the TCP calibration.
-    control: "impedance" (Cartesian impedance + force control along the pen) or "position" (the robot's joint
-    impedance controller follows the same poses stiffly, no force control: the pen goes to the planned depth)."""
+    control: "position" (the robot's joint impedance controller follows the poses stiffly, no force control: the
+    pen goes to the planned depth), "admittance" (the same stiff controller for everything; only while the pen is on
+    the board, our force control moves the pose along the pen axis to hold the set force; approach, insertion,
+    tilting and moves between strokes stay pure position control) or "impedance" (Cartesian impedance + force
+    control along the pen, compliant everywhere)."""
     from dataclasses import asdict
     if control not in CONTROL_MODES:
         raise ValueError(f"control must be one of {CONTROL_MODES}, not {control!r}")
@@ -149,7 +157,7 @@ def run_draw(job: dict, update, log, stop) -> None:
     strokes = [Stroke(points=[tuple(p) for p in pts]) for pts in job["strokes"]]
     rs = RcmSettings(**job.get("settings", {}))
     safety = Safety(**job["safety"]) if job.get("safety") else Safety(max_axial_n=axial_stop(rs.push_n))
-    if job.get("control") == "position" and not job.get("safety"):
+    if job.get("control", "position") in ("position", "admittance") and not job.get("safety"):
         safety.rcm_gain = 0.0        # the stiff joint controller holds the axis; the feedback would oscillate
     L = float(job["pen_length_m"])
     dry = rs.hover > 0
@@ -157,11 +165,12 @@ def run_draw(job: dict, update, log, stop) -> None:
     if control not in CONTROL_MODES:
         raise ValueError(f"Unknown control {control!r} (one of {CONTROL_MODES}).")
     position = control == "position"
+    stiff = control in ("position", "admittance")          # the robot's joint impedance controller
     push = None if dry or position else rs.push_n          # position control: no force control along the pen
 
     update(message="connecting to the robot (FCI)")
     robot = connect(job["robot_ip"], log)
-    if position:
+    if stiff:
         robot.set_joint_impedance(JOINT_IMPEDANCE)
         mode = plf.ControllerMode.JointImpedance           # Cartesian poses, the robot's IK + joint controller
     else:
@@ -192,7 +201,10 @@ def run_draw(job: dict, update, log, stop) -> None:
         update(message="planning")
         plan = rcm_strokes_plan(geom, board, strokes, T0[:3, 3], T0[:3, :3], rs)
         log(f"{job.get('name', 'drawing')}: {len(strokes)} strokes, plan {plan.duration:.1f} s, pen {L * 1000:.1f} mm "
-            f"flange -> tip, " + ("POSITION control (joint impedance), " if position else "impedance control, ")
+            f"flange -> tip, " + ("POSITION control (joint impedance), " if position
+                                   else "POSITION control, force control along the pen only on the board "
+                                        f"(admittance, gain {ADMITTANCE_GAIN:g} m/s/N), " if stiff
+                                   else "impedance control, ")
             + ("RCM feedback off, " if safety.rcm_gain <= 0 else "")
             + (f"DRY RUN {rs.hover * 1000:.0f} mm retracted" if dry else f"{rs.push_n:g} N along the pen" if push
                else f"no force control, pen {rs.depth * 1000:.2f} mm into the board") + f" | stops: {safety.max_axial_n:g} N axial, {safety.max_lateral_n:g} N lateral, "
@@ -236,7 +248,7 @@ def run_draw(job: dict, update, log, stop) -> None:
         try:
             reason, runlog, limiter = run_rcm_plan(
                 lambda: robot.start_cartesian_pose_control(mode), plan, stop.is_set, push, safety, on_status,
-                runlog=runlog)
+                runlog=runlog, force_gain=ADMITTANCE_GAIN if control == "admittance" else None)
         except Exception as exc:                          # a libfranka error (reflex, discontinuity): keep the log
             log(f"run (ended by {type(exc).__name__}): " + runlog.summary())
             save(runlog, f"{type(exc).__name__}: {exc}")

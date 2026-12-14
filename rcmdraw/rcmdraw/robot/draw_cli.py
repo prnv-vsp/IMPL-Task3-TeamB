@@ -126,9 +126,10 @@ def main(argv=None):
     ap.add_argument("--lift", type=float, default=10.0, help="pen lift between strokes (mm)")
     ap.add_argument("--dry-run", type=float, metavar="GAP_MM", default=None,
                     help="dry run: everything GAP_MM further back along the pen, no contact (e.g. 20)")
-    ap.add_argument("--control", choices=("position", "impedance"), default="position",
+    ap.add_argument("--control", choices=("position", "admittance", "impedance"), default="position",
                     help="position (default, as the UI): the robot's stiff joint impedance controller follows the "
-                         "poses, no force control; impedance: Cartesian impedance + force control along the pen")
+                         "poses, no force control; admittance: the same, plus force control along the pen only "
+                         "while drawing; impedance: Cartesian impedance + force control along the pen everywhere")
     ap.add_argument("--depth", type=float, metavar="MM", default=None,
                     help="pen target this far into the board while drawing (default: 0.3 impedance, 0.0 position)")
     ap.add_argument("--depth-right", type=float, default=0.0, metavar="MM_PER_10MM",
@@ -187,6 +188,9 @@ def main(argv=None):
         what_drawn = f"{Path(args.svg).name} in a {args.diameter:g} mm circle"
     if args.depth is not None:
         rs.depth = args.depth / 1000
+    elif args.control == "admittance":
+        from .jobs import ADMITTANCE_DEPTH
+        rs.depth = ADMITTANCE_DEPTH                     # the force control takes the pen deeper from there
     elif args.control == "position":
         rs.depth = 0.0                                  # stiff: no planned push into the board
     start = np.array([float(v) for v in args.start.split(",")]) if args.start else None
@@ -209,6 +213,8 @@ def main(argv=None):
         what = f"DRY RUN {args.dry_run:g} mm above the board"
     elif args.control == "position":
         what = f"DRAW, position control, pen {rs.depth * 1000:.2f} mm into the board (no force control)"
+    elif args.control == "admittance":
+        what = f"DRAW, position control, {args.force:g} N along the pen while drawing"
     else:
         what = f"DRAW with {args.force:g} N along the pen"
     if not args.yes:

@@ -235,6 +235,37 @@ class FakeRobot:
         return self.arm
 
 
+class AdmittanceTests(unittest.TestCase):
+    """"admittance": the stiff joint controller follows the poses; only while the pen is on the board the force
+    control moves the pose along the pen to hold the force. On a stiff contact (the pen rigid in the tube, the arm
+    stiff) the limiter's default gain rings up to the 4 N stop; ADMITTANCE_GAIN holds ~1 N."""
+
+    def _run(self, k, gain, board_mm=0.0):
+        from rcmdraw.robot.jobs import ADMITTANCE_DEPTH
+        board, hole, geom, T0, plan, rs = setup(rs=RcmSettings(speed=0.03, depth=ADMITTANCE_DEPTH))
+        off = board_mm / 1000
+        arm = Arm(T0, extra=lambda t, T: np.array([0.0, 0.0, k * max(0.0, off - T[2, 3])
+                                                   - K_BOARD * max(0.0, -T[2, 3])]))     # only the stiff board
+        reason, log, lim = run_rcm_plan(lambda: arm, plan, lambda: False, 1.0,
+                                        Safety(max_axial_n=4.0, rcm_gain=0.0), force_gain=gain)
+        return reason, log.arrays(), lim
+
+    def test_holds_the_force_on_a_stiff_board_only_while_drawing(self):
+        from rcmdraw.robot.jobs import ADMITTANCE_GAIN
+        for k in (5000.0, 50000.0):                                  # 5 and 50 N/mm
+            for board_mm in (0.0, -0.5):                             # the board as calibrated / 0.5 mm lower
+                reason, a, lim = self._run(k, ADMITTANCE_GAIN, board_mm)
+                self.assertEqual(reason, "done", (k, board_mm))
+                self.assertAlmostEqual(lim.wipe_force_mean, 1.0, delta=0.35)
+                on = (a["stroke"] >= 0) & (a["axial_n"] > 0.3)
+                self.assertLess(a["axial_n"][on].max(), 3.0)
+                self.assertLess(np.abs(a["lift_offset_mm"][a["stroke"] < 0]).max(), 1e-9)   # position control there
+
+    def test_the_impedance_gain_rings_on_a_stiff_board(self):
+        reason, a, lim = self._run(50000.0, 0.004)
+        self.assertIn("SAFETY STOP", reason)
+
+
 class ControlModeTests(unittest.TestCase):
     """run_draw: control "position" = the robot's joint impedance controller, no force control along the pen;
     "impedance" = Cartesian impedance with force control. Position is the default (UI, draw_cli, draw_job)."""
@@ -270,6 +301,16 @@ class ControlModeTests(unittest.TestCase):
         board, hole, geom, T0, plan, rs = setup()
         self.assertEqual(draw_job(board, hole, [Stroke(points=[(140, 150), (160, 150)])], rs, 0.33)["control"],
                          "position")
+
+    def test_admittance_position_control_with_force_only_while_drawing(self):
+        from rcmdraw.robot.jobs import ADMITTANCE_DEPTH
+        robot, final, logs, plf = self._run("admittance", RcmSettings(speed=0.03, depth=ADMITTANCE_DEPTH))
+        self.assertEqual(final["state"], "done", final)
+        self.assertEqual(robot.mode, plf.ControllerMode.JointImpedance)          # stiff everywhere
+        self.assertNotIn("cartesian_impedance", robot.calls)
+        self.assertTrue(any("force control along the pen only on the board" in t and "RCM feedback off" in t
+                            for t in logs), logs)
+        self.assertTrue(any("force control: mean" in t for t in logs), logs)
 
     def test_impedance_control(self):
         robot, final, logs, plf = self._run("impedance")
@@ -345,7 +386,7 @@ class ControlModeTests(unittest.TestCase):
     def test_unknown_control_is_refused(self):
         board, hole, geom, T0, plan, rs = setup()
         with self.assertRaises(ValueError):
-            draw_job(board, hole, [Stroke(points=[(140, 150), (160, 150)])], rs, 0.33, control="admittance")
+            draw_job(board, hole, [Stroke(points=[(140, 150), (160, 150)])], rs, 0.33, control="torque")
 
 
 if __name__ == "__main__":

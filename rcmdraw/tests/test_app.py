@@ -98,6 +98,10 @@ class AppTests(unittest.TestCase):
         at.radio(key="control").set_value("impedance").run()
         self.assertEqual([n for n in at.number_input if n.key == "depth_mm"], [])     # only with position control
         self.assertFalse(at.slider(key="force_n").disabled)
+        at.radio(key="control").set_value("admittance").run()                     # position + force while drawing
+        self.assertEqual([e.value for e in at.exception], [])
+        self.assertEqual([n for n in at.number_input if n.key == "depth_mm"], [])
+        self.assertFalse(at.slider(key="force_n").disabled)
         at.radio(key="control").set_value("position").run()
         depth = at.number_input(key="depth_mm")
         self.assertEqual(depth.value, 0.0)
