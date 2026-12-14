@@ -81,6 +81,21 @@ class LimiterTests(unittest.TestCase):
         self.assertLessEqual(jerk, rl.TRANS[2] * 1.001)
         self.assertLess(off, 1e-6)                      # back on the plan
 
+    def test_the_rotation_stays_a_rotation(self):
+        """The robot hands its accepted pose back with tiny rounding errors (here: the x column 1e-8 too long).
+        Built on that tick after tick, the command's rotation drifted off orthonormal until libfranka rejected
+        it after 2.4 s ("invalid transformation in motion generator", threshold 1e-5)."""
+        robot, lim = Robot(plan(0.0)), rl.CartesianLimiter()
+        worst = 0.0
+        for k in range(1, 3000):
+            T = lim.limit(plan(k * rl.DT), robot.state())
+            R = T[:3, :3]
+            worst = max(worst, float(np.abs(np.linalg.norm(R, axis=0) - 1).max()),
+                        float(np.abs(np.linalg.norm(R, axis=1) - 1).max()))
+            robot.accept(T)
+            robot.T[:3, 0] *= 1.0 + 1e-8                # the rounding error in O_T_EE_c
+        self.assertLess(worst, 1e-6)
+
     def test_rotation_vector_round_trip(self):
         rng = np.random.default_rng(1)
         for w in rng.normal(scale=0.01, size=(100, 3)):

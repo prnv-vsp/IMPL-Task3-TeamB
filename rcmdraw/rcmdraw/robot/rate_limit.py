@@ -64,6 +64,16 @@ def rotmat(w: np.ndarray) -> np.ndarray:
     return np.eye(3) + math.sin(angle) * K + (1.0 - math.cos(angle)) * (K @ K)
 
 
+def orthonormal(R: np.ndarray) -> np.ndarray:
+    """The nearest-enough rotation matrix (Gram-Schmidt on the columns x, y). libfranka rejects a pose whose
+    rotation is off orthonormal by more than 1e-5 ("invalid transformation ... column major"): built on the
+    robot's O_T_EE_c tick after tick, tiny rounding errors would add up to that."""
+    x = R[:, 0] / math.sqrt(float(R[:, 0] @ R[:, 0]))
+    z = np.cross(x, R[:, 1])
+    z /= math.sqrt(float(z @ z))
+    return np.column_stack((x, np.cross(z, x), z))
+
+
 class CartesianLimiter:
     """limit(T_wanted, state) -> the 4x4 pose to send. Uses the state's O_T_EE_c, O_dP_EE_c, O_ddP_EE_c (the
     robot's last accepted command, its velocity and acceleration); without them (simulations) our own last
@@ -104,7 +114,7 @@ class CartesianLimiter:
         w, alpha = limit_rate(ROT, w_want, dP[3:], ddP[3:])
         T = np.eye(4)
         T[:3, 3] = p0 + v * DT
-        T[:3, :3] = rotmat(w * DT) @ R0
+        T[:3, :3] = orthonormal(rotmat(w * DT) @ R0)       # never drifts off a rotation
         if float(np.abs(T[:3, 3] - T_want[:3, 3]).max()) > 1e-7:
             self.limited += 1
         self.T_last, self.v, self.a = T, np.r_[v, w], np.r_[a, alpha]
