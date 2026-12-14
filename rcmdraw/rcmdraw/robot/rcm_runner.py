@@ -20,6 +20,7 @@ for plots, summarised in the log.
 """
 from __future__ import annotations
 
+from collections import deque
 from dataclasses import dataclass, field
 
 import numpy as np
@@ -29,6 +30,8 @@ from .rcm import axis_distance
 from .rcm_plans import RcmPlan
 
 LOG_EVERY = 10              # ticks between run-log samples (10 ms)
+LATE_S = 0.0015             # a tick this long (s) means control packets were lost: the command jumps
+LAST_TICKS = 300            # every one of the last ticks is kept in the run log (what led to a reflex)
 STATUS_EVERY = 20           # ticks between status callbacks
 REST_DQ = 0.005             # rad/s: every joint slower than this (~1.5 mm/s at 0.3 m; joint velocity noise ~1e-3) ...
 REST_S = 0.1                # ... for this long: the arm is at rest, the motion may be finished
@@ -70,9 +73,12 @@ class RunLog:
     rcm_corr_mm: list = field(default_factory=list)      # shift of the commanded pose by the RCM feedback
     stroke: list = field(default_factory=list)
     events: list = field(default_factory=list)           # "t s: what happened" (a stop and why; at rest)
+    late: list = field(default_factory=list)             # (t, period ms) of ticks longer than LATE_S
+    last: deque = field(default_factory=lambda: deque(maxlen=LAST_TICKS))   # every tick at the end: t, period,
+                                                         #   commanded tip (3), measured tip (3), commanded R (9)
 
     def arrays(self) -> dict:
-        return {k: np.asarray(v) for k, v in self.__dict__.items()}
+        return {k: np.asarray(list(v)) for k, v in self.__dict__.items()}
 
     def summary(self) -> str:
         if not self.t:
@@ -82,7 +88,9 @@ class RunLog:
         return ("".join(f"{e} | " for e in self.events) + f"{a['t'][-1]:.1f} s | RCM error mean {a['rcm_mm'].mean():.2f} mm, max "
                 f"{a['rcm_mm'].max():.2f} mm | tracking error mean {err.mean():.1f} mm, max {err.max():.1f} mm | "
                 f"axial force max {a['axial_n'].max():.1f} N, sideways max {a['lateral_n'].max():.1f} N | RCM feedback "
-                f"shifted the pose up to {a['rcm_corr_mm'].max():.2f} mm")
+                f"shifted the pose up to {a['rcm_corr_mm'].max():.2f} mm" + (
+                    f" | {len(self.late)} late ticks (> {LATE_S * 1000:g} ms, longest "
+                    f"{max(ms for _, ms in self.late):.1f} ms, last at {self.late[-1][0]:.2f} s)" if self.late else ""))
 
 
 def run_rcm_plan(ctrl_start, plan: RcmPlan, stop_requested, push_n: float | None, safety: Safety = None,
@@ -206,6 +214,9 @@ def run_rcm_plan(ctrl_start, plan: RcmPlan, stop_requested, push_n: float | None
                                   else f"{t:.2f} s: finished after {HOLD_MAX_S:g} s, arm still moving")
         cmd = plf.CartesianPose(to_flat(Tc))
         cmd.motion_finished = finish
+        if dt > LATE_S and len(log.late) < 1000:
+            log.late.append((t, dt * 1000))
+        log.last.append((t, dt, *Tc[:3, 3], *T[:3, 3], *Tc[:3, :3].ravel()))
         ctrl.writeOnce(cmd)
 
         if i % LOG_EVERY == 0:
