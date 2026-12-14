@@ -78,6 +78,9 @@ def run_home(job: dict, update, log, stop, robot=None) -> None:
 
 # ---------------------------------------------------------------- drawing
 CARTESIAN_IMPEDANCE = [3000.0, 3000.0, 3000.0, 300.0, 300.0, 300.0]
+TOUCH_H = 0.001               # m: the live view shows the pen on the board (red dot, drawn line) this close to the plane
+TOUCH_H_FORCE = 0.005         # m: with force control also up to this far from it when pressing in a stroke
+TOUCH_F = 0.3                 # N: ... with at least this force along the pen
 RUN_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "logs", "runs")
 
 
@@ -232,7 +235,11 @@ def run_draw(job: dict, update, log, stop) -> None:
 
         def on_status(t, tau, Tm, info):
             x, y, hgt = board.from_base(Tm[:3, 3])
-            touching = hgt < 0.001 and not dry
+            k = info["stroke"]
+            # on the board: within 1 mm of the calibrated plane, or (force control: the board may sit a few mm
+            # off the calibration) pressing in a stroke
+            touching = not dry and (hgt < TOUCH_H or (push is not None and k >= 0 and hgt < TOUCH_H_FORCE
+                                                      and info["axial_n"] > TOUCH_F))
             if touching:                                  # the drawn line, for the live board view
                 if not down[0]:
                     trace.append([])
@@ -240,7 +247,6 @@ def run_draw(job: dict, update, log, stop) -> None:
                 if not seg or np.hypot(x - seg[-1][0], y - seg[-1][1]) >= 0.5:
                     seg.append((round(float(x), 2), round(float(y), 2)))
             down[0] = touching
-            k = info["stroke"]
             msg = ("stopping" if info["stopping"] else "moving above the hole" if tau < plan.approach_s
                    else f"stroke {k + 1}/{len(strokes)}" if k >= 0 else "in the hole / below the plate")
             forces.append((round(t, 3), round(max(info["axial_n"], 0.0), 2)))
