@@ -12,11 +12,17 @@
 [ "$(id -u)" -eq 0 ] || { echo "Run as root: sudo ./tune_realtime.sh"; exit 1; }
 SAVE=/var/backups/rcmdraw-realtime/session-before
 GOVS=/sys/devices/system/cpu/cpu*/cpufreq/scaling_governor
+# CPU sleep states deeper than state0 (POLL): what `cpupower idle-set -D 0` switches off, written directly
+# (cpupower is missing for the lab PC's realtime kernel: linux-tools-...-realtime not installed)
+SLEEP=/sys/devices/system/cpu/cpu*/cpuidle/state[1-9]*/disable
 
 if [ "$1" = "--undo" ]; then
     [ -d "$SAVE" ] || { echo "Nothing saved ($SAVE)"; exit 1; }
     while read -r g v; do echo "$v" > "$g" 2>/dev/null; done < "$SAVE/governors"
-    cpupower idle-set -E > /dev/null && echo "CPU sleep states: on again"
+    if [ -f "$SAVE/cstates" ]; then
+        while read -r f v; do echo "$v" > "$f" 2>/dev/null; done < "$SAVE/cstates"
+        echo "CPU sleep states: as before"
+    fi
     if [ -f "$SAVE/nic" ]; then
         read -r NIC RX EEE < "$SAVE/nic"
         [ -n "$RX" ] && ethtool -C "$NIC" rx-usecs "$RX" 2>/dev/null && echo "$NIC: rx-usecs $RX again"
@@ -44,13 +50,24 @@ if [ ! -d "$SAVE" ]; then                       # the first run of this boot: th
     echo "Saved the values from before: $SAVE  (undo: sudo ./tune_realtime.sh --undo)"
 fi
 echo "$BOOT" > "$SAVE/boot_id"
+if [ ! -f "$SAVE/cstates" ]; then               # (also for a save of this boot from before this was added)
+    for f in $SLEEP; do [ -f "$f" ] && echo "$f $(cat "$f")"; done > "$SAVE/cstates"
+fi
 
 # ---------------------------------------------------------------- tune
 echo performance | tee $GOVS > /dev/null
-cpupower idle-set -D 0 > /dev/null && echo "CPU sleep states: off" || echo "WARNING: cpupower idle-set failed"
+N=0; FAIL=0
+for f in $SLEEP; do
+    [ -f "$f" ] || continue
+    echo 1 > "$f" 2>/dev/null && N=$((N + 1)) || FAIL=$((FAIL + 1))
+done
+[ "$N" -gt 0 ] && echo "CPU sleep states: off ($N states on all cores$([ "$FAIL" -gt 0 ] && echo ", $FAIL not settable"))" \
+    || echo "WARNING: no CPU sleep states found to switch off (/sys/devices/system/cpu/cpu*/cpuidle)"
 if [ -n "$NIC" ]; then
-    ethtool -C "$NIC" rx-usecs 0 2>/dev/null && echo "$NIC: rx-usecs 0" || echo "$NIC: rx-usecs not settable"
-    ethtool --set-eee "$NIC" eee off 2>/dev/null && echo "$NIC: EEE off" || echo "$NIC: EEE not settable"
+    E=$(ethtool -C "$NIC" rx-usecs 0 2>&1) && echo "$NIC: rx-usecs 0" \
+        || echo "$NIC: rx-usecs not settable (${E:-no message}; the driver may not support it: fine)"
+    E=$(ethtool --set-eee "$NIC" eee off 2>&1) && echo "$NIC: EEE off" \
+        || echo "$NIC: EEE not settable (${E:-no message}; often: the card has no EEE: fine)"
 else
     echo "WARNING: no network route to the robot at $ROBOT (cable? IP?): network card not tuned"
 fi
