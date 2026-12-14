@@ -97,15 +97,30 @@ _log = logging.getLogger("rcmdraw.ui")
 def flash(kind: str, text: str, exc: BaseException | None = None) -> None:
     """A message shown at the top of the next run (survives st.rerun), also in the log (with the traceback of
     `exc`, if given)."""
-    st.session_state.flash = (kind, text)
+    st.session_state.flash = [kind, text, False]      # False: not shown as a toast yet
     level = {"error": logging.ERROR, "warning": logging.WARNING}.get(kind, logging.INFO)
     _log.log(level, text, exc_info=exc)
 
 
+def _toast(f) -> None:
+    if not f[2]:                               # a toast: seen wherever the page is scrolled to
+        st.toast(f[1], icon={"success": "✅", "error": "❌", "warning": "⚠️"}.get(f[0], "ℹ️"))
+        f[2] = True
+
+
+def toast_pending() -> None:
+    """The message as a toast now (in a fragment: its callbacks rerun only the fragment, not the page top)."""
+    f = st.session_state.get("flash")
+    if f:
+        _toast(f)
+
+
 def show_flash() -> None:
+    """At the top of every run: the message (and its toast, if not shown yet)."""
     f = st.session_state.pop("flash", None)
     if f:
         getattr(st, f[0])(f[1])
+        _toast(f)
 
 
 def log(text: str) -> None:

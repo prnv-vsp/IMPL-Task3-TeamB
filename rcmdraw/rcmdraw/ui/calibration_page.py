@@ -21,7 +21,8 @@ def page() -> None:
         _camera_view()
         _diagnosis()
     with right:
-        tab_he, tab_tcp, tab_board, tab_hole = st.tabs(["Hand-eye", "TCP", "Board", "Hole"])
+        tab_he, tab_tcp, tab_board, tab_hole = st.tabs(["Hand-eye", "TCP", "Board", "Hole"], key="cal_tab",
+                                                       on_change="rerun")   # stays on the open tab after a click
         with tab_he:
             _hand_eye()
         with tab_tcp:
@@ -219,6 +220,20 @@ def _use_upload(kind: str, save: bool) -> None:
         state.flash("error", f"Not a {cal_store.KINDS[kind].lower()} calibration: {exc}", exc)
 
 
+def _back_to_pc(kind: str) -> None:
+    cal_store.back_to_pc(kind)
+    state.flash("success", f"{cal_store.KINDS[kind]} calibration: back to this PC's own.")
+
+
+def _keep_on_pc(kind: str) -> None:
+    try:
+        cal_store.save_on_pc(kind, cal_store.manual(kind)["text"])
+        state.flash("success", f"{cal_store.KINDS[kind]} calibration saved on this PC: used on every start from now "
+                               "on.")
+    except Exception as exc:
+        state.flash("error", f"Could not save the {cal_store.KINDS[kind].lower()} calibration: {exc}", exc)
+
+
 def _store(kind: str) -> None:
     """Which calibration is loaded and from where, its data, save it to a file, load one from a file."""
     where, loaded = cal_store.origin(kind)
@@ -235,10 +250,10 @@ def _store(kind: str) -> None:
             st.caption("Nothing to show or save yet.")
         if manual:
             c = st.columns(2)
-            c[0].button("Back to this PC's calibration", key=f"cal_back_{kind}", on_click=cal_store.back_to_pc,
+            c[0].button("Back to this PC's calibration", key=f"cal_back_{kind}", on_click=_back_to_pc,
                         args=(kind,), width="stretch")
-            c[1].button("Save it on this PC", key=f"cal_keep_{kind}", width="stretch",
-                        on_click=lambda: cal_store.save_on_pc(kind, cal_store.manual(kind)["text"]))
+            c[1].button("Save it on this PC", key=f"cal_keep_{kind}", width="stretch", on_click=_keep_on_pc,
+                        args=(kind,))
         up = st.file_uploader("Load from a file (YAML)", type=["yaml", "yml"], key=f"cal_up_{kind}")
         if up is not None:
             c = st.columns(2)
@@ -632,6 +647,8 @@ def _board_touch() -> None:
     if ss.board is None or _board_text() is None:
         st.caption("Needs a board calibration (with the camera, or loaded) first.")
         return
+    if ss.get("board_touch_saved"):
+        st.success(ss.board_touch_saved)
     _board_touch_auto()
     st.markdown("*By hand*")
     st.caption("Guide the arm by hand, put the pen tip on the board at "
@@ -723,6 +740,7 @@ def _board_touch_auto() -> None:
 @st.fragment(run_every=0.5)
 def _touch_auto_status() -> None:
     ss = st.session_state
+    state.toast_pending()                        # "Save the touched plane" below reruns only this fragment
     if state.ROBOT.name != TOUCH_JOB:
         return
     s = state.ROBOT.status()
@@ -767,10 +785,20 @@ def _touch_auto_save(P, touch) -> None:
                    "inner corners "
                    f"(position control, stop at {touch['f_stop']:g} N, contact = start of the force rise)")
         cal_store.save_on_pc("board", yaml.safe_dump(new, sort_keys=False))
+        _touch_saved(new, "automatically")
         state.flash("success", f"Touched plane saved ({len(P)} points, {new['touch']['angle_to_camera_plane_deg']:.2f}° "
                                "against the camera's plane). The drawing uses it now.")
     except Exception as exc:
         state.flash("error", f"Could not save the touched plane: {exc}", exc)
+
+
+def _touch_saved(new: dict, how: str) -> None:
+    """The confirmation that stays in the Board tab."""
+    tc = new["touch"]
+    st.session_state.board_touch_saved = (
+        f"✅ Saved {tc['stamp'][11:19]}: the plane touched {how} at {len(tc['points_base_m'])} points, "
+        f"{tc['angle_to_camera_plane_deg']:.2f}° and {tc['camera_plane_offset_mm']:+.1f} mm against the camera's "
+        f"plane, in {calibration.CONFIG.name}. The drawing uses it now.")
 
 
 def _board_touch_save() -> None:
@@ -780,6 +808,7 @@ def _board_touch_save() -> None:
         new = touch_cal.board_with_touched_plane(yaml.safe_load(_board_text()), touch_cal.tips(ss.touch_board,
                                                  _pen_t()), _pen_t())
         cal_store.save_on_pc("board", yaml.safe_dump(new, sort_keys=False))
+        _touch_saved(new, "by hand")
         ss.touch_board = []
         state.flash("success", f"Touched plane saved ({len(new['touch']['points_base_m'])} points, "
                                f"{new['touch']['angle_to_camera_plane_deg']:.2f}° against the camera's plane). The "
