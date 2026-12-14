@@ -246,6 +246,10 @@ class AdmittanceTests(unittest.TestCase):
         off = board_mm / 1000
         arm = Arm(T0, extra=lambda t, T: np.array([0.0, 0.0, k * max(0.0, off - T[2, 3])
                                                    - K_BOARD * max(0.0, -T[2, 3])]))     # only the stiff board
+        arm.Rs = []
+        write = arm.writeOnce
+        arm.writeOnce = lambda cmd: (arm.Rs.append(as_T(cmd.O_T_EE)[:3, :3]), write(cmd))
+        self.arm = arm
         reason, log, lim = run_rcm_plan(lambda: arm, plan, lambda: False, 1.0,
                                         Safety(max_axial_n=4.0, rcm_gain=0.0), force_gain=gain, force_along=along)
         return reason, log.arrays(), lim
@@ -268,6 +272,9 @@ class AdmittanceTests(unittest.TestCase):
         for k in (5000.0, 50000.0):
             for board_mm in (0.0, -0.5):
                 reason, a, lim = self._run(k, ADMITTANCE_GAIN, board_mm, along="normal")
+                R = self.arm.Rs                                                   # every commanded rotation
+                step = [np.arccos(np.clip((np.trace(R[i + 1] @ R[i].T) - 1) / 2, -1, 1)) for i in range(len(R) - 1)]
+                self.assertLess(max(step), 0.002, "the commanded rotation jumps (pen through the hole centre?)")
                 self.assertEqual(reason, "done", (k, board_mm))
                 self.assertAlmostEqual(lim.wipe_force_mean, 1.0, delta=0.35)
                 self.assertLess(a["rcm_mm"][a["plan_t"] > 3.0].max(), 1e-6)       # axis through c (mm)

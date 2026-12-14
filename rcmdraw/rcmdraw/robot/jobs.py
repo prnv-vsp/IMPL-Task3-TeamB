@@ -339,27 +339,32 @@ def run_touch_board(job: dict, update, log, stop) -> None:
         def finished():                                    # the last move up is over, held 0.3 s: at rest
             return plan.done_at is not None and last[0] >= plan.done_at + 0.3
 
+        forces = []
+
         def on_status(t, tau, Tm, f_rel, stopping):
             k = plan.current_target(tau)
             n_done = len(plan._finished)                   # descents over (contact or not)
-            update(progress=min(n_done / len(names), 1.0), force_n=max(f_rel, 0.0),
+            forces.append((round(t, 3), round(max(f_rel, 0.0), 2)))   # every 20 ms: the live force plot
+            del forces[:-500]
+            update(progress=min(n_done / len(names), 1.0), force_n=max(f_rel, 0.0), forces=list(forces),
                    message="stopping" if stopping else f"touching {names[k]}" if k >= 0
                    else f"moving ({n_done}/{len(names)} touched)")
 
         update(message="moving above the first point", force_stop=f_stop)
         late = []
         try:
-            reason, plog = run_pose_control(
+            reason, _ = run_pose_control(
                 lambda: robot.start_cartesian_pose_control(plf.ControllerMode.JointImpedance), plan, board.normal,
                 f_stop + 5.0, stop.is_set, on_status, settle_s=0.3, observe=observe, finished=finished,
-                force_check=lambda tau, f: plan.safety(tau, f, f_stop + 5.0, 4.0))
-            late = plog["late"]
+                force_check=lambda tau, f: plan.safety(tau, f, f_stop + 5.0, 4.0), late=late)
         finally:
-            done = [f"{n}: {'%+.2f mm' % h if h is not None else 'no contact'}"
-                    for n, h in zip(plan.result().names, plan.result().heights_mm)]
-            log("touched so far vs the camera's plane: " + ", ".join(done))
-        if late:
-            log(f"{len(late)} late ticks (> 1.5 ms, longest {max(ms for _, ms in late):.1f} ms): the PC was late")
+            res = plan.result()                            # the contacts: computed now, outside the loop
+            log("touched so far vs the camera's plane: " + ", ".join(
+                f"{n}: {'%+.2f mm' % h if h is not None else 'no contact'}" for n, h in zip(res.names,
+                                                                                             res.heights_mm)))
+            if late:
+                log(f"{len(late)} late ticks (> 1.5 ms, longest {max(ms for _, ms in late):.1f} ms, at "
+                    + ", ".join(f"{t:.2f} s" for t, _ in late[-5:]) + "): the PC was late")
         res = plan.result()
         for name, c, h, fm in zip(res.names, res.contacts, res.heights_mm, res.forces_max):
             log(f"{name}: " + (f"contact {h:+.2f} mm from the camera's plane at "

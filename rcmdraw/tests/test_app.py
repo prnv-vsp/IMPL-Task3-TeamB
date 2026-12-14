@@ -229,11 +229,13 @@ class AppTests(unittest.TestCase):
         R.name = "Touch the board"
         R._status = RunStatus(state="done", message="4 points touched", touch={
             "names": [f"marker {i}" for i in range(4)], "contacts": [list(x) for x in pts],
-            "heights_mm": [2.0] * 4, "forces_max": [3.2] * 4, "inset_mm": 50.0, "f_stop": 3.0, "reason": "done"})
+            "heights_mm": [2.0] * 4, "forces_max": [3.2] * 4, "inset_mm": 50.0, "f_stop": 3.0, "reason": "done"},
+            forces=[(0.02 * i, min(0.05 * i, 3.2)) for i in range(100)], force_stop=3.0)
         try:
             at.run()
             self.assertEqual([e.value for e in at.exception], [])
             self.assertTrue(any("Plane through 4 contacts" in i.value for i in at.info))
+            self.assertTrue(at.get("vega_lite_chart"))                           # the force plot
             self.button(at, "Save the touched plane").click().run()
             self.assertEqual([e.value for e in at.exception], [])
         finally:

@@ -67,6 +67,24 @@ class PoseRunnerTests(unittest.TestCase):
         self.T0 = np.eye(4)
         self.T0[:3, :3], self.T0[:3, 3] = R0, p0
 
+    def test_late_ticks_are_counted_even_when_libfranka_raises(self):
+        class Lossy(FakeSession):
+            n = 0
+
+            def readOnce(self):
+                s, d = super().readOnce()
+                self.n += 1
+                if self.n == 100:                                  # one tick 3 ms long
+                    d = type("D", (), {"to_sec": lambda self: 0.003})()
+                if self.t > 0.2:
+                    raise RuntimeError("reflex")
+                return s, d
+        late = []
+        with self.assertRaises(RuntimeError):
+            run_pose_control(lambda: Lossy(self.T0), self.plan, [0, 0, 1], 15.0, lambda: False, late=late)
+        self.assertEqual(len(late), 1)
+        self.assertAlmostEqual(late[0][1], 3.0)
+
     def run_session(self, force=lambda t: 0.0, stop_at=None, max_force=15.0):
         sess = FakeSession(self.T0, force)
         reason, log = run_pose_control(lambda: sess, self.plan, [0, 0, 1], max_force,

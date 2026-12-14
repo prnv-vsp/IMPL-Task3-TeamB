@@ -115,7 +115,7 @@ class TimeScaler:
 
 
 def run_pose_control(ctrl_start, plan, normal, max_force, stop_requested, on_status=None, settle_s=0.5,
-                     observe=None, finished=None, force_check=None, limiter=None):
+                     observe=None, finished=None, force_check=None, limiter=None, late=None):
     """Execute `plan` (plan(t) -> pos, R, push) through a Cartesian pose control session.
 
     ctrl_start(): starts the session, returns the libfranka control object (readOnce / writeOnce).
@@ -127,7 +127,8 @@ def run_pose_control(ctrl_start, plan, normal, max_force, stop_requested, on_sta
     force_check(plan_t, f_normal_raw) -> None, or the reason to stop (text); replaces the check of max_force against
     the value of the first 0.3 s.
     limiter: a ContactForceLimiter; it moves the commanded pose along the normal (eraser force control).
-    Returns (reason, log dict with t, pos, target, f, late: [(t, period ms)] of ticks longer than 1.5 ms).
+    late: a list that gets (t, period ms) of every tick longer than 1.5 ms (lost packets), also if libfranka raises.
+    Returns (reason, log dict with t, pos, target, f, late).
     """
     import pylibfranka as plf
     clock = TimeScaler(plan.duration + settle_s)
@@ -135,7 +136,7 @@ def run_pose_control(ctrl_start, plan, normal, max_force, stop_requested, on_sta
     t, i, reason = 0.0, 0, "done"
     base, air = None, []
     log = {"t": [], "pos": [], "target": [], "f": []}
-    late = []
+    late = late if late is not None else []
     n = np.asarray(normal, float) if normal is not None else None
     while True:
         state, period = ctrl.readOnce()
