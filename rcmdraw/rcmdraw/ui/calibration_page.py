@@ -19,6 +19,7 @@ def page() -> None:
     left, right = st.columns([1.25, 1], gap="large")
     with left:
         _camera_view()
+        _diagnosis()
     with right:
         tab_he, tab_tcp, tab_board, tab_hole = st.tabs(["Hand-eye", "TCP", "Board", "Hole"])
         with tab_he:
@@ -98,6 +99,71 @@ def _camera_view() -> None:
             except ValueError:
                 pass
     live()
+
+
+# ---------------------------------------------------------------- diagnosis: camera vs robot
+def _diagnosis() -> None:
+    """Live: the board markers' distance from the image alone vs from the robot pose + hand-eye + board in use."""
+    ss = st.session_state
+    ss.setdefault("diag_on", False)
+    with st.expander("Diagnosis: camera vs robot (which calibration is wrong?)", expanded=ss.diag_on):
+        st.caption("Camera: the 4 board markers from the image alone (pixels, intrinsics, marker size). Robot: the "
+                   "lens from the joint angles + hand-eye, the board from the board calibration in use. Hold the arm "
+                   "still above the board and measure with a ruler: the lens's height above the board, and the "
+                   "markers' spacing. Whichever side disagrees with the ruler is wrong.")
+        st.toggle("Run the diagnosis", key="diag_on")
+        if not ss.diag_on:
+            return
+
+        @st.fragment(run_every=1.0)
+        def live():
+            from ..vision import diagnose
+            try:
+                f = _frame()
+            except camera.NotAvailable as exc:
+                st.info(f"No camera: {exc}")
+                return
+            if f is None or f.K is None:
+                st.caption("Waiting for an image with intrinsics …")
+                return
+            K = np.asarray(f.K, float)
+            h, w = f.image.shape[:2]
+            fov = np.degrees(2 * np.arctan([w / 2 / K[0, 0], h / 2 / K[1, 1]]))
+            st.caption(f"{f.source}: {w} × {h} px, fx {K[0, 0]:.1f}, fy {K[1, 1]:.1f}, centre ({K[0, 2]:.1f}, "
+                       f"{K[1, 2]:.1f}) px → field of view {fov[0]:.1f}° × {fov[1]:.1f}° (D435 colour: ~69° × 42°)"
+                       + (" · SIMULATED camera: does not follow the robot" if camera.is_sim(f) else ""))
+            centres = calibration.marker_centres_camera(f.image, f.K, f.dist, ss.marker_mm / 1000)
+            if not centres:
+                st.warning("No board marker (ids 0-3) fully in view.")
+                return
+            raw = MONITOR.raw
+            T_fc = config.T_flange_camera(ss.setup)
+            if raw is None or ss.board is None:
+                st.caption("Camera only (robot not connected or no board calibration): " + ", ".join(
+                    f"marker {i} at {np.linalg.norm(p) * 1000:.0f} mm" for i, p in sorted(centres.items())))
+                return
+            r = diagnose.compare(centres, calibration.camera_pose(raw, T_fc), ss.board.T_base_drawing)
+            c = st.columns(2)
+            c[0].metric("Lens above the board: robot + hand-eye", f"{r['lens_above_board_robot_mm']:.0f} mm",
+                        help="From the joint angles, the hand-eye calibration and the board calibration in use.")
+            if "lens_above_board_camera_mm" in r:
+                c[1].metric("… camera only (markers' plane)", f"{r['lens_above_board_camera_mm']:.0f} mm",
+                            help="Distance of the lens from the plane through the markers, from the image alone.")
+            rows = [{"marker": i, "camera (mm)": round(m["camera_mm"]), "robot (mm)": round(m["robot_mm"]),
+                     "camera / robot": round(m["ratio"], 3), "camera's marker above the board (mm)":
+                     round(m["height_mm"], 1)} for i, m in r["markers"].items()]
+            st.dataframe(rows, hide_index=True, width="stretch")
+            if r["spacing_mm"]:
+                st.caption("Marker spacing from the camera (centre to centre; check one with a ruler): " + ", ".join(
+                    f"{a}–{b}: {d:.0f} mm" for (a, b), d in r["spacing_mm"].items()))
+            st.caption(f"Lens (robot) at ({', '.join(f'{v:.0f}' for v in r['lens_base_mm'])}) mm in the base "
+                       f"frame; optical axis {r['optical_axis_vs_board_normal_robot_deg']:.1f}° from the board "
+                       "normal (robot)" + (f", {r['optical_axis_vs_board_normal_camera_deg']:.1f}° (camera)"
+                                           if "optical_axis_vs_board_normal_camera_deg" in r else "")
+                       + ("" if T_fc is not None else " · ⚠ no hand-eye calibration: the old hand mount is used"))
+            for v in diagnose.verdict(r):
+                st.markdown(f"- {v}")
+        live()
 
 
 # ---------------------------------------------------------------- what is loaded; load / save by hand
@@ -460,6 +526,10 @@ def _board() -> None:
     if config.T_flange_camera(ss.setup) is None:
         st.caption("⚠ Do the hand-eye calibration first: without it the board lands where the old hand mount "
                    "would put it.")
+    st.number_input("Board marker size (mm)", 10.0, 200.0, key="marker_mm", step=0.1,
+                    help="Edge of one of the 4 board markers (the black square incl. its black border, ids 0-3, "
+                         "4x4). Measured 14 Dec: 47.7 mm. The camera gets every distance from it: 5 % off here puts "
+                         "the board 5 % too far or too near.")
     st.button("Calibrate with the camera", on_click=_calibrate_board, type="primary", disabled=MONITOR.raw is None,
               help="Robot connected and still, all 4 markers fully in view.")
     _board_touch()
