@@ -431,5 +431,24 @@ class ControlModeTests(unittest.TestCase):
             draw_job(board, hole, [Stroke(points=[(140, 150), (160, 150)])], rs, 0.33, control="torque")
 
 
+
+class PoseTableTests(unittest.TestCase):
+    def test_looked_up_poses_are_the_computed_ones(self):
+        """Without force control and RCM feedback the loop looks the pose up (computed for every ms before the
+        motion): the same commands as computing it every tick, in about half the time per tick."""
+        from rcmdraw.robot import loop_bench as lb
+        geom, board, T0, R0, _ = lb._setup()
+        stroke = Stroke(points=[(140.0, 150.0), (160.0, 150.0)])
+        plan = rcm_strokes_plan(geom, board, [stroke], T0[:3, 3], R0, RcmSettings(speed=0.03, depth=0.0))
+        targets = []
+        for gain in (0.0, 1e-12):                     # 0: the table; > 0 (no effect): computed every tick
+            arm = lb.SimArm(T0)
+            reason, log, _ = run_rcm_plan(lambda: arm, plan, lambda: False, None, Safety(rcm_gain=gain))
+            self.assertEqual(reason, "done")
+            targets.append(np.asarray(log.target))
+        self.assertEqual(targets[0].shape, targets[1].shape)
+        self.assertLess(np.abs(targets[0] - targets[1]).max(), 1e-9)
+
+
 if __name__ == "__main__":
     unittest.main()
