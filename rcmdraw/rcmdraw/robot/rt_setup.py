@@ -84,11 +84,31 @@ def _ethtool(args: list[str]) -> str:
         return ""
 
 
-def nic_items(ip: str) -> list[Item]:
+def nic_irq_cores(nic: str, root: Path = Path("/")) -> dict[str, set[int]]:
+    """IRQ number -> the cores its interrupts run on, for every interrupt of the network card `nic`."""
+    out = {}
+    for line in _read(root / "proc" / "interrupts").splitlines():
+        head, _, rest = line.partition(":")
+        if head.strip().isdigit() and any(w.rstrip(",").startswith(nic) for w in rest.split()):   # enp88s0-TxRx-0
+            irq = head.strip()
+            d = root / "proc" / "irq" / irq
+            cores = _cpus(_read(d / "effective_affinity_list")) or _cpus(_read(d / "smp_affinity_list"))
+            out[irq] = cores
+    return out
+
+
+def nic_items(ip: str, core: int | None = None) -> list[Item]:
     nic = nic_for(ip)
     if not nic or nic == "lo":
         return [Item(f"Network card to the robot ({ip})", None, "no route (robot not connected?)")]
     out = []
+    irqs = nic_irq_cores(nic)
+    if irqs and core is not None:
+        on = sorted(i for i, c in irqs.items() if core in c)
+        where = ", ".join(f"IRQ {i}: core {','.join(map(str, sorted(c)))}" for i, c in sorted(irqs.items()))
+        out.append(Item(f"{nic}: its interrupts not on the robot core {core}", not on, where,
+                        "" if not on else f"they compete with the 1 kHz loop: isolate core {core} "
+                                          f"(setup_realtime.sh) or pick another robot core (RCMDRAW_CPU)"))
     rx = next((line.split(":", 1)[1].strip() for line in _ethtool(["-c", nic]).splitlines()
                if line.startswith("rx-usecs:")), "")
     out.append(Item(f"{nic}: every packet at once (rx-usecs 0)", rx == "0" if rx else None, rx or "unknown",
@@ -167,7 +187,7 @@ def check(core: int | None = None, root: Path = Path("/"), robot_ip: str | None 
                       "" if not irqs else "irqaffinity / irqbalance (setup_realtime.sh, then reboot)", optional=True))
 
     if robot_ip and root == Path("/"):
-        items.extend(nic_items(robot_ip))
+        items.extend(nic_items(robot_ip, core))
     grub = _read(root / "etc" / "default" / "grub")
     planned = _param(" ".join(line.split("=", 1)[1].strip('"') for line in grub.splitlines()
                               if line.startswith("GRUB_CMDLINE_LINUX_DEFAULT=")), "isolcpus")
