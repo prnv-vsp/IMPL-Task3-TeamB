@@ -62,6 +62,21 @@ class CheckTests(unittest.TestCase):
         self.assertIn("IRQ 16", items["No device interrupts on core 2"].value)
         self.assertFalse(items["Reboot pending"].ok)
 
+    def test_network_card_interrupts(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            (root / "proc").mkdir()
+            (root / "proc" / "interrupts").write_text(
+                "           CPU0       CPU1       CPU2       CPU3\n"
+                " 130:          0          0       5000          0  IR-PCI-MSIX-0000:58:00.0    0-edge      enp88s0\n"
+                " 131:       4000          0          0          0  IR-PCI-MSIX-0000:58:00.0    1-edge      enp88s0-TxRx-0\n"
+                " 140:          9          0          0          0  IR-PCI-MSI    0-edge      enp1s0\n"
+                "NMI:          0          0          0          0   Non-maskable interrupts\n")
+            for irq, cores in (("130", "2"), ("131", "0"), ("140", "1")):
+                (root / "proc" / "irq" / irq).mkdir(parents=True)
+                (root / "proc" / "irq" / irq / "effective_affinity_list").write_text(cores + "\n")
+            self.assertEqual(rt_setup.nic_irq_cores("enp88s0", root), {"130": {2}, "131": {0}})
+
     def test_cpu_lists(self):
         self.assertEqual(rt_setup._cpus("0-2,5"), {0, 1, 2, 5})
         self.assertEqual(rt_setup._cpus(""), set())
