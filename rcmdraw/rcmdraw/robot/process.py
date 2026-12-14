@@ -247,7 +247,7 @@ def main():
     pinned = system.pin(core)
     facts, warnings = system.report(core)
     log(f"code: {code_version()}")
-    log(f"robot process: {_realtime()}, {pinned}; PC: " + ", ".join(facts))
+    log(f"robot process: {_realtime()}, {pinned}, {system.lock_memory()}; PC: " + ", ".join(facts))
     for w in warnings:
         log(f"WARNING: {w}")
     threading.Thread(target=reporter, daemon=True).start()

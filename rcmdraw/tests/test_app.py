@@ -63,6 +63,24 @@ class AppTests(unittest.TestCase):
         self.assertEqual(at.session_state["svg_choice"], "circle-100mm.svg")
         self.assertEqual(self.metrics(at)["Strokes"], "1")
 
+    def test_another_drawing_after_a_robot_run_shows_up(self):
+        """After a draw job (done) the board view shows what the robot drew; picking another drawing shows the new
+        plan at once, not only when the next job starts."""
+        from rcmdraw.contracts import RunStatus
+        from rcmdraw.ui import state as ui_state
+        at = self.run_app(svg="circle-100mm.svg")
+        R = ui_state.ROBOT
+        old = R.name, R._status
+        try:
+            R.name, R._status = "Draw circle-100mm", RunStatus(state="done", message="done", progress=1.0)
+            at.session_state["robot_drawing"] = True
+            at.session_state["live_setup"] = ("not used", "not used", at.session_state["planned"][1])   # the circle
+            at.selectbox(key="svg_choice").set_value("batman.svg").run()
+            self.assertEqual([e.value for e in at.exception], [])     # the old code drew the robot's setup: crashes
+            self.assertEqual(self.metrics(at)["Strokes"], "4")
+        finally:
+            R.name, R._status = old
+
     def test_demo_setup_plans_impl(self):
         at = self.run_app()
         self.assertTrue(any("Demo setup" in i.value for i in at.info))
@@ -281,6 +299,31 @@ class AppTests(unittest.TestCase):
         self.assertTrue(self.button(at, "Add view").disabled)          # needs the robot pose
         self.assertTrue(self.button(at, "Calibrate with the camera").disabled)
         self.assertTrue(any("Not calibrated yet" in w.value for w in at.warning))
+
+    def test_real_time_setup_check_and_run(self):
+        """Robot page: the checks of this PC, and a setup script run as root (pkexec, here not really)."""
+        from unittest import mock
+        from rcmdraw.robot import rt_setup
+        at = self.run_app("Robot")
+        names = [n for df in at.dataframe for n in df.value["Item"]]               # needed + optional checks
+        self.assertIn("CPU never sleeps (C-states off)", names)
+        self.assertIn("Robot core 2 isolated (isolcpus)", names)
+        started = []
+        with mock.patch.object(rt_setup.RUN, "start", side_effect=lambda p, a: started.append((p, a))):
+            self.button(at, "Tune this PC (this session)").click().run()
+            self.button(at, "Undo the tuning").click().run()
+            at.selectbox(key="rt_script").set_value(str(rt_setup.REPO / "setup_realtime.sh")).run()
+            self.assertTrue(any("What runs as root: setup_realtime.sh" in e.label for e in at.expander))
+            at.text_input(key="rt_script_args").set_value("2").run()
+            self.button(at, "Run as root").click().run()
+        import os
+        self.assertEqual(started, [(rt_setup.TUNE, ["172.16.0.2", str(os.getpid())]), (rt_setup.TUNE, ["--undo"]),
+                                   (rt_setup.REPO / "setup_realtime.sh", ["2"])])
+        at.selectbox(key="rt_script").set_value("Another script (path) …").run()
+        at.text_input(key="rt_script_path").set_value("/no/such/script.sh").run()
+        self.button(at, "Run as root").click().run()
+        self.assertTrue(any("No script at /no/such/script.sh" in e.value for e in at.error))
+        self.assertEqual([e.value for e in at.exception], [])
 
     def test_robot_mode_home(self):
         at = self.run_app("Robot")

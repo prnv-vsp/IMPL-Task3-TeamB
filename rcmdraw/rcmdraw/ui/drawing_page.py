@@ -69,11 +69,19 @@ def mujoco_available() -> bool:
 
 
 def live_runner():
-    """What the board view follows: the robot while a drawing job of this page runs or has run, else the playback."""
+    """What the board view follows: the robot while a drawing job of this page runs, or after it as long as the
+    drawing is still the one it drew (another drawing, size or shift: the new plan), else the playback."""
     ss = st.session_state
     if ss.get("robot_drawing") and state.ROBOT.status().state != "idle" and state.ROBOT.name.startswith("Draw"):
-        return state.ROBOT
+        if state.ROBOT.status().running or _still_the_drawn_one():
+            return state.ROBOT
     return ss.runner
+
+
+def _still_the_drawn_one() -> bool:
+    ss = st.session_state
+    planned, live = ss.get("planned"), ss.get("live_setup")
+    return planned is not None and live is not None and planned[1] == live[2]
 
 
 def _svg_bytes() -> tuple[str, bytes | None]:

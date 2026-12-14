@@ -39,7 +39,10 @@ camera, simulation, robot library and real-time, and creates the double-click la
 
 ```bash
 ./setup_pc.sh                # again any time; ./setup_pc.sh --fresh rebuilds the .venv
-sudo ./setup_realtime.sh     # robot PC only, once: real-time permissions (then log out and in)
+sudo ./tune_realtime.sh      # robot PC, every session (or the Robot page: Tune this PC): governor, no CPU
+                             # sleep, network card, limits, ping test; undo: sudo ./tune_realtime.sh --undo
+sudo ./setup_realtime.sh     # robot PC only, optional, once: real-time permissions, CPU performance, core 2 isolated
+                             # (saves the old settings first; undo: sudo ./restore_realtime.sh; then reboot)
 ./make_offline_bundle.sh 3.10   # PC without internet: on a PC with internet, then copy offline_wheels/ over
 ```
 
@@ -61,7 +64,7 @@ python3 -m venv .venv && .venv/bin/pip install -r requirements.txt     # once
 
 | Mode | What |
 |---|---|
-| Robot | Connection and live pose; home pose: Go to home, Stop, take the current pose or type it; dimensions (circle, hole, shaft, pen length); camera (Auto: D435, else simulated; D435 only; simulated) |
+| Robot | Connection and live pose; home pose: Go to home, Stop, take the current pose or type it; real-time setup of this PC: what is applied (kernel, limits, governor, isolated robot core, its interrupts, reboot pending) and a setup script run as root (pkexec password dialog; `rcmdraw/*.sh` or any path); dimensions (circle, hole, shaft, pen length); camera (Auto: D435, else simulated; D435 only; simulated) |
 | Calibration | Live camera with the detected markers; hand-eye calibration with the ChArUco board (board sizes in the expander; guide the arm to 15+ views, Add view, Solve, Save); TCP (pen length): tip on one fixed point, hand-guide 4+ tilted poses, Record pose, Save (Yash's pivot method, reads only); board calibration (camera or YAML), its plane corrected by touching: automatically (the robot touches 4 points a set distance (60 mm) diagonally from the markers' inner corners, position control, the same stop force at every point; hole plate off) or by hand-guiding the pen tip to 3+ points; hole calibration (YAML, or by touching 3+ points on its edge) |
 | Drawing | Pick or upload an SVG, size (default 150 mm circle, max 200 mm) and shift, motion settings, board preview (EraseBot look: grid, markers, area outside the drawing circle shaded, moves dashed), check against the limits, Simulate (the drawing job on the MuJoCo sim, viewer + live board view; without mujoco: playback on the board view), Stop, Draw on the robot (or in the MuJoCo sim) with live RCM error and forces, dry run (gap), position control (default: depth, depth tilt), position + force only while drawing (admittance along the pen or along the board normal) or impedance + force, plot of the planned path (from the robot's pose now) |
 
