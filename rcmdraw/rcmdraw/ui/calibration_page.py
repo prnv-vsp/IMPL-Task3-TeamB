@@ -143,18 +143,27 @@ def _diagnosis() -> None:
                     f"marker {i} at {np.linalg.norm(p) * 1000:.0f} mm" for i, p in sorted(centres.items())))
                 return
             r = diagnose.compare(centres, calibration.camera_pose(raw, T_fc), ss.board.T_base_drawing)
+            st.markdown("**1. Lens height above the board surface** (perpendicular, not along the view): compare "
+                        "both with a ruler from the RGB lens down to the whiteboard (add ~3-4 mm: the optical centre "
+                        "sits behind the glass). The one that disagrees with the ruler is the wrong side.")
+            st.caption(f"Board in use for the robot side: {ss.board.source}")
             c = st.columns(2)
-            c[0].metric("Lens above the board: robot + hand-eye", f"{r['lens_above_board_robot_mm']:.0f} mm",
-                        help="From the joint angles, the hand-eye calibration and the board calibration in use.")
+            c[0].metric("Robot + hand-eye", f"{r['lens_above_board_robot_mm']:.0f} mm",
+                        help="From the joint angles, the hand-eye calibration and the board calibration in use (load "
+                             "a touched plane for this: a wrong camera plane makes this number wrong too).")
             if "lens_above_board_camera_mm" in r:
-                c[1].metric("… camera only (markers' plane)", f"{r['lens_above_board_camera_mm']:.0f} mm",
+                c[1].metric("Camera only", f"{r['lens_above_board_camera_mm']:.0f} mm",
                             help="Distance of the lens from the plane through the markers, from the image alone.")
-            rows = [{"marker": i, "camera (mm)": round(m["camera_mm"]), "robot (mm)": round(m["robot_mm"]),
-                     "camera / robot": round(m["ratio"], 3), "camera's marker above the board (mm)":
-                     round(m["height_mm"], 1)} for i, m in r["markers"].items()]
+            st.markdown("**2. Per marker:** lens → marker from the image (camera) vs lens → board along the same "
+                        "image ray from the robot. Agree: ratio ≈ 1.00, the marker ≈ 0 mm above the board.")
+            rows = [{"marker": i, "lens → marker, camera (mm)": round(m["camera_mm"]),
+                     "lens → board, robot (mm)": round(m["robot_mm"]), "camera / robot": round(m["ratio"], 3),
+                     "marker above the board (mm)": round(m["height_mm"], 1)} for i, m in r["markers"].items()]
             st.dataframe(rows, hide_index=True, width="stretch")
             if r["spacing_mm"]:
-                st.caption("Marker spacing from the camera (centre to centre; check one with a ruler): " + ", ".join(
+                st.markdown("**3. Marker spacing from the camera**, centre to centre: check one with a ruler "
+                            "(camera alone; wrong here = marker size or intrinsics).")
+                st.caption(", ".join(
                     f"{a}–{b}: {d:.0f} mm" for (a, b), d in r["spacing_mm"].items()))
             st.caption(f"Lens (robot) at ({', '.join(f'{v:.0f}' for v in r['lens_base_mm'])}) mm in the base "
                        f"frame; optical axis {r['optical_axis_vs_board_normal_robot_deg']:.1f}° from the board "
