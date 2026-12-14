@@ -81,6 +81,14 @@ class HoleTouchTests(unittest.TestCase):
         self.assertTrue(np.allclose(h["centre_base_m"], c_top - [0, 0, 0.005], atol=1e-9))
         self.assertAlmostEqual(h["measured_diameter_mm"], 31.0, places=2)
         self.assertNotIn("diameter_mm", h)                               # the setup's (narrowest) diameter is used
+        self.assertEqual(h["uncertainty_mm"], touch_cal.HOLE_UNCERTAINTY_MIN_MM)   # exact points: the minimum
+        noisy = [x + 0.0004 * np.array([np.cos(a), np.sin(a), 0.0]) * s
+                 for x, a, s in zip(P, np.radians([10, 100, 200, 300]), (1, -1, 1, -1))]
+        hn, fn, _ = touch_cal.hole_from_points(noisy, 0.005, normal=[0, 0, 1.0])
+        self.assertAlmostEqual(hn["uncertainty_mm"], np.sqrt(np.mean(fn["residuals"] ** 2)) * 1000, places=2)
+        self.assertGreater(hn["uncertainty_mm"], 0.2)                   # 0.4 mm off: about that much
+        h3, _, _ = touch_cal.hole_from_points(P[:3], 0.005, normal=[0, 0, 1.0])
+        self.assertEqual(h3["uncertainty_mm"], touch_cal.HOLE_UNCERTAINTY_3_MM)
         self.assertFalse(any("--board-normal" in x for x in w))
         setup = {"hole": {"diameter_mm": 21.0, "plate_thickness_mm": 5.0, "fillet_mm": 5.0}}
         hole = Hole.from_yaml(yaml.safe_load(yaml.safe_dump(h)), setup)
