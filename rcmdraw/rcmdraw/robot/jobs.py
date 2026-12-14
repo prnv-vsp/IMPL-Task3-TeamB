@@ -42,7 +42,13 @@ def run_home(job: dict, update, log, stop, robot=None) -> None:
         update(message="connecting to the robot (FCI)")
         robot = connect(job["robot_ip"], log)
     robot.set_joint_impedance(JOINT_IMPEDANCE)
-    q0 = np.asarray(robot.read_once().q, float)
+    s0 = robot.read_once()
+    why = pen_in_hole_reason(job, s0)
+    if why:
+        raise RuntimeError(f"Not moving home: {why}")
+    if not job.get("hole") or job.get("pen_length_m") is None:
+        log("home: the pen was not checked against the hole (no hole or pen length known)")
+    q0 = np.asarray(s0.q, float)
     target = home.load()
     q1 = home.q_rad(target["q_deg"])
     problems = check(q0, q1, home.LIMITS_DEG)
@@ -502,8 +508,139 @@ def run_loop_bench(job: dict, update, log, stop) -> None:
     bench(job, update, log, stop)
 
 
+# ---------------------------------------------------------------- the pen in the hole
+IN_HOLE_R = 0.030             # m: the pen axis crosses the plate's top this close to the hole centre, tip below it:
+                              #   the pen is in the hole (a joint move home would drag the tube through the plate)
+PULL_OUT_ABOVE = 0.030        # m: pull out until the tip is this far above the plate's top face
+PULL_OUT_SPEED = 0.010        # m/s (average; a minimum-jerk move)
+PULL_OUT_MAX_OFF = 0.003      # m: the pen axis at most this far from the hole centre, else guide it out by hand
+PULL_OUT_FORCE_N = 10.0       # N above the first 0.3 s: stop pulling (stuck on the edge?)
+
+
+def pen_fields(board, hole, pen_length, pen_xy=(0.0, 0.0)) -> dict:
+    """What home / pull_out jobs need to know where the pen is against the hole (the same keys as a draw job)."""
+    n = hole.normal if hole.normal is not None else np.asarray(board.T_base_drawing, float)[:3, 2]
+    n = np.asarray(n, float) / np.linalg.norm(n)
+    return {"hole": {"centre": np.asarray(hole.centre, float).tolist(), "normal": (n if n[2] >= 0 else -n).tolist(),
+                     "diameter": hole.diameter, "thickness": hole.thickness, "fillet": hole.fillet,
+                     "uncertainty": hole.uncertainty, "source": hole.source},
+            "pen_length_m": None if pen_length is None else float(pen_length),
+            "pen_xy_m": [float(pen_xy[0]), float(pen_xy[1])]}
+
+
+def _hole_of(job: dict):
+    """(Hole, plate normal up) from a job's "hole" (normal None: the board's, from a draw job's board)."""
+    from .rcm import Hole
+    h = job["hole"]
+    n = h.get("normal")
+    if n is None:
+        n = np.asarray(job["board"]["T_base_drawing"], float)[:3, 2]
+    n = np.asarray(n, float) / np.linalg.norm(n)
+    n = n if n[2] >= 0 else -n
+    hole = Hole(centre=np.asarray(h["centre"], float), normal=n, diameter=h["diameter"], thickness=h["thickness"],
+                fillet=h.get("fillet", 0.0), uncertainty=h.get("uncertainty", 0.0), source=h.get("source", ""))
+    return hole, n
+
+
+def _F_T_tip(job: dict) -> np.ndarray:
+    F_T_tip = np.eye(4)
+    F_T_tip[:3, 3] = [*job.get("pen_xy_m", (0.0, 0.0)), float(job["pen_length_m"])]
+    return F_T_tip
+
+
+def pen_in_hole(T_tip, hole, n) -> tuple[bool, float, float]:
+    """(in the hole, tip below the plate's top face (m, > 0: below), where the pen axis crosses the top face: its
+    distance from the hole centre (m)). T_tip: the pen tip pose, z along the pen towards the tip."""
+    T_tip = np.asarray(T_tip, float)
+    tip, a = T_tip[:3, 3], T_tip[:3, 2]
+    d = float((tip - hole.centre) @ n) - hole.top                # tip height above the top face
+    an = float(a @ n)
+    if d >= 0 or an > -0.1:                                       # above the plate, or not pointing down
+        return False, -d, float("nan")
+    x = tip - (d / an) * a                                       # the axis at the top face
+    r = (x - hole.centre) - float((x - hole.centre) @ n) * n
+    off = float(np.linalg.norm(r))
+    return off < IN_HOLE_R, -d, off
+
+
+def pen_in_hole_reason(job: dict, state) -> str | None:
+    """Why the arm must not do a free (joint) move now, or None. Needs the job's hole and pen length."""
+    if not job.get("hole") or job.get("pen_length_m") is None:
+        return None
+    from .tcp_pivot import flange_pose
+    hole, n = _hole_of(job)
+    inside, below, off = pen_in_hole(flange_pose(state) @ _F_T_tip(job), hole, n)
+    if not inside:
+        return None
+    return (f"the pen is in the hole (tip {below * 1000:.0f} mm below the plate's top, its axis {off * 1000:.1f} mm "
+            "from the hole centre): a joint move would drag it through the plate. Pull it out first (Robot page: "
+            "Pull out of the hole), or guide it out by hand along the pen.")
+
+
+class _Line:
+    """Straight minimum-jerk move of the tip, orientation kept: plan(t) -> (pos, R, 0)."""
+
+    def __init__(self, T0, delta, duration):
+        self.p0, self.R, self.delta, self.duration = T0[:3, 3].copy(), T0[:3, :3].copy(), np.asarray(delta), duration
+
+    def __call__(self, t):
+        from .plans import _min_jerk
+        x = _min_jerk(min(max(t / self.duration, 0.0), 1.0))
+        return self.p0 + x * self.delta, self.R, 0.0
+
+
+def run_pull_out(job: dict, update, log, stop) -> None:
+    """Pull the pen out of the hole along its own axis (it passes the hole centre, so it slides out as during a
+    drawing) until the tip is PULL_OUT_ABOVE over the plate. Position control, slow, a force stop."""
+    import pylibfranka as plf
+    from .pose_runner import as_T, run_pose_control
+    from .rcm import axis_distance
+    hole, n = _hole_of(job)
+    F_T_tip = _F_T_tip(job)
+    update(message="connecting to the robot (FCI)")
+    robot = connect(job["robot_ip"], log)
+    robot.set_joint_impedance(JOINT_IMPEDANCE)
+    robot.set_EE(ne_to_tip(robot.read_once(), F_T_tip).reshape(-1, order="F").tolist())   # O_T_EE = the pen tip
+    try:
+        s0 = robot.read_once()
+        T0, Tm = as_T(s0.O_T_EE_c), as_T(s0.O_T_EE)               # start at the commanded pose (see run_draw)
+        if float(np.linalg.norm(Tm[:3, 3] - T0[:3, 3])) * 1000 > START_MISMATCH_MM:
+            raise RuntimeError("The robot's commanded pose is far from the measured one (stale): not moving.")
+        inside, below, off = pen_in_hole(Tm, hole, n)
+        if not inside:
+            update(state="done", progress=1.0, message="The pen is not in the hole: nothing to pull out.")
+            log(f"pull out: not in the hole (tip {-below * 1000:.0f} mm above the plate's top)")
+            return
+        rcm = axis_distance(Tm, hole.centre)
+        if rcm > PULL_OUT_MAX_OFF:
+            raise RuntimeError(f"The pen axis is {rcm * 1000:.1f} mm from the hole centre (> "
+                               f"{PULL_OUT_MAX_OFF * 1000:g} mm): pulling along it would scrape the edge. Guide it "
+                               "out by hand.")
+        a = T0[:3, 2]
+        dist = (PULL_OUT_ABOVE + below) / -float(a @ n)            # along the pen to PULL_OUT_ABOVE over the plate
+        T = max(1.875 * dist / PULL_OUT_SPEED, 1.0)
+        plan = _Line(T0, -a * dist, T)
+        log(f"pull out: tip {below * 1000:.0f} mm below the plate's top, axis {rcm * 1000:.1f} mm from the hole "
+            f"centre; {dist * 1000:.0f} mm up along the pen in {T:.1f} s")
+        update(message="pulling the pen out of the hole")
+
+        def on_status(t, tau, Tm, f_rel, stopping):
+            update(progress=min(tau / T, 1.0), force_n=max(f_rel, 0.0),
+                   message="stopping" if stopping else "pulling the pen out of the hole")
+
+        reason, _ = run_pose_control(lambda: robot.start_cartesian_pose_control(plf.ControllerMode.JointImpedance),
+                                     plan, None, PULL_OUT_FORCE_N, stop.is_set, on_status=on_status)
+        log(f"pull out: {reason}")
+        if reason == "done":
+            update(state="done", progress=1.0, message="The pen is out of the hole: Go to home is free.")
+        else:
+            update(state="stopped" if "user" in reason else "error", message=reason)
+    finally:
+        reset_ee(robot, log)
+
+
 JOBS = {"home": run_home, "draw": run_draw, "touch_board": run_touch_board, "comm_test": run_comm_test,
-        "loop_bench": run_loop_bench}
+        "loop_bench": run_loop_bench, "pull_out": run_pull_out}
 HOME_AFTER = ("draw", "touch_board")   # these go home afterwards when their plan finished (not after a stop or a
                                        # reflex: the pen may still be in the hole or on the board)
 

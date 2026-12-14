@@ -9,7 +9,7 @@ import numpy as np
 import streamlit as st
 
 from .. import camera, config
-from ..robot import home, rt_setup
+from ..robot import home, jobs, rt_setup
 from ..robot.pose import MONITOR, RETRY_S
 from ..robot.rcm import Hole
 from . import state
@@ -101,8 +101,20 @@ def _take_home() -> None:
 def _go_home() -> None:
     ss = st.session_state
     try:
-        state.ROBOT.start({"kind": "home", "robot_ip": ss.robot_ip}, name="Go to home")
+        state.ROBOT.start({"kind": "home", "robot_ip": ss.robot_ip, **state.pen_fields()}, name="Go to home")
         state.log("Go to home")
+    except Exception as exc:
+        state.flash("error", f"Could not start: {exc}", exc)
+
+
+def _pull_out() -> None:
+    ss = st.session_state
+    try:
+        fields = state.pen_fields()
+        if not fields:
+            raise ValueError("the pen length is not measured (Calibration -> TCP)")
+        state.ROBOT.start({"kind": "pull_out", "robot_ip": ss.robot_ip, **fields}, name="Pull out of the hole")
+        state.log("Pull out of the hole")
     except Exception as exc:
         state.flash("error", f"Could not start: {exc}", exc)
 
@@ -115,11 +127,16 @@ def _home() -> None:
                + " · The camera should see all 4 markers from here, and the pen be out of the hole.")
     runner = state.ROBOT
     busy = runner.status().running
-    c = st.columns(3)
+    c = st.columns(4)
     c[0].button("Go to home", on_click=_go_home, type="primary", width="stretch", disabled=busy,
-                help="Slow joint move with the robot's own controller. Stop brakes smoothly.")
-    c[1].button("Stop", on_click=runner.stop, width="stretch", disabled=not busy)
-    c[2].button("Use the current pose", on_click=_take_home, width="stretch", disabled=MONITOR.pose is None,
+                help="Slow joint move with the robot's own controller. Stop brakes smoothly. Refuses while the pen "
+                     "is in the hole (it would drag the tube through the plate): Pull out of the hole first.")
+    c[1].button("Pull out of the hole", on_click=_pull_out, width="stretch", disabled=busy,
+                help="After a stop or a reflex with the pen in the hole: slowly up along the pen (it passes the hole "
+                     f"centre) until the tip is {jobs.PULL_OUT_ABOVE * 1000:.0f} mm above the plate. Stops above "
+                     f"{jobs.PULL_OUT_FORCE_N:g} N.")
+    c[2].button("Stop", on_click=runner.stop, width="stretch", disabled=not busy)
+    c[3].button("Use the current pose", on_click=_take_home, width="stretch", disabled=MONITOR.pose is None,
                 help="Guide the arm there by hand (Desk), connect, then take the pose.")
     with st.expander("Type the home pose"):
         text = st.text_input("7 joint angles (degrees)", ", ".join(f"{v:.1f}" for v in data["q_deg"]))
