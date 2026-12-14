@@ -86,7 +86,10 @@ class RunLog:
                                                          #   commanded tip (3), measured tip (3), commanded R (9),
                                                          #   control_command_success_rate (robot: share of our
                                                          #   commands that arrived in time, last 100 ms),
-                                                         #   our computing time (s, readOnce -> writeOnce)
+                                                         #   our computing time (s, readOnce -> writeOnce),
+                                                         #   time in readOnce (s; ~0: the robot's message was
+                                                         #   already waiting), our work after the previous
+                                                         #   writeOnce (s: status, live view, run log)
 
     def arrays(self) -> dict:
         return {k: np.asarray(list(v)) for k, v in self.__dict__.items()}
@@ -165,9 +168,13 @@ def run_rcm_plan(ctrl_start, plan: RcmPlan, stop_requested, push_n: float | None
     t_hold, rest_s = None, 0.0                                  # holding the last pose until the arm is at rest
     rate = CartesianLimiter()                                   # libfranka's rate limiter (not in pylibfranka's
                                                                 # readOnce / writeOnce path)
+    t_written = None                                            # when the last command went out
     while True:
+        t_call = time.perf_counter()
         state, period = ctrl.readOnce()
         t_read = time.perf_counter()
+        after = t_call - t_written if t_written is not None else np.nan   # work after the last writeOnce
+        wait = t_read - t_call                  # ~0: the robot's message was already waiting (we were late for it)
         dt = period.to_sec()
         t += dt
         T = as_T(state.O_T_EE)
@@ -289,8 +296,9 @@ def run_rcm_plan(ctrl_start, plan: RcmPlan, stop_requested, push_n: float | None
             log.late.append((t, dt * 1000))
         log.last.append((t, dt, *Ts[:3, 3], *T[:3, 3], *Ts[:3, :3].ravel(),
                          float(getattr(state, "control_command_success_rate", np.nan)),
-                         time.perf_counter() - t_read))
+                         time.perf_counter() - t_read, wait, after))
         ctrl.writeOnce(cmd)
+        t_written = time.perf_counter()
 
         if i % LOG_EVERY == 0:
             log.t.append(t), log.plan_t.append(tau)
