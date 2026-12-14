@@ -12,6 +12,7 @@ A crash of the robot process never takes the UI down; ProcessRunner then reports
 """
 from __future__ import annotations
 
+import gc
 import json
 import logging
 import os
@@ -41,6 +42,9 @@ def job_env(job: dict) -> dict:
 
 
 STATUS_EVERY_S = 0.1
+SWITCH_S = 0.0002            # s: Python hands the GIL back to the 1 kHz loop after this long at the latest (default 5 ms:
+                             # the status thread could hold the loop up for 5 ms -> lost packets, reflexes like
+                             # communication_constraints_violation or an acceleration discontinuity)
 
 
 # ---------------------------------------------------------------- UI side
@@ -200,6 +204,11 @@ def main():
         log(f"WARNING: {w}")
     threading.Thread(target=reporter, daemon=True).start()
     threading.Thread(target=listen, daemon=True).start()
+    sys.setswitchinterval(SWITCH_S)
+    gc.collect()
+    gc.freeze()                                        # what exists now is never scanned again
+    gc.disable()                                       # no collector pauses in the 1 kHz loop (it makes no cycles;
+                                                       # reference counting frees the per-tick objects)
     try:
         if job.get("kind") not in JOBS:
             raise ValueError(f"Unknown job {job.get('kind')!r}.")
@@ -207,6 +216,8 @@ def main():
     except Exception as exc:
         log(traceback.format_exc())
         update(state="error", message=f"{type(exc).__name__}: {exc}")
+    finally:
+        gc.enable()
     with lock:
         if status.state == "running":
             status.state = "done"

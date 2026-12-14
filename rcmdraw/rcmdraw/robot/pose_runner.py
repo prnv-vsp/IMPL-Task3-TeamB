@@ -127,7 +127,7 @@ def run_pose_control(ctrl_start, plan, normal, max_force, stop_requested, on_sta
     force_check(plan_t, f_normal_raw) -> None, or the reason to stop (text); replaces the check of max_force against
     the value of the first 0.3 s.
     limiter: a ContactForceLimiter; it moves the commanded pose along the normal (eraser force control).
-    Returns (reason, log dict with t, pos, target, f).
+    Returns (reason, log dict with t, pos, target, f, late: [(t, period ms)] of ticks longer than 1.5 ms).
     """
     import pylibfranka as plf
     clock = TimeScaler(plan.duration + settle_s)
@@ -135,11 +135,14 @@ def run_pose_control(ctrl_start, plan, normal, max_force, stop_requested, on_sta
     t, i, reason = 0.0, 0, "done"
     base, air = None, []
     log = {"t": [], "pos": [], "target": [], "f": []}
+    late = []
     n = np.asarray(normal, float) if normal is not None else None
     while True:
         state, period = ctrl.readOnce()
         dt = period.to_sec()
         t += dt
+        if dt > 0.0015 and len(late) < 1000:                # lost packets: the PC was late
+            late.append((t, dt * 1000))
         F = np.asarray(state.O_F_ext_hat_K, float).ravel()[:3]
         f_n = abs(float(F @ n)) if n is not None else float(np.linalg.norm(F))
         if base is None:
@@ -182,4 +185,6 @@ def run_pose_control(ctrl_start, plan, normal, max_force, stop_requested, on_sta
         i += 1
         if done:
             break
-    return reason, {k: np.asarray(v) for k, v in log.items()}
+    out = {k: np.asarray(v) for k, v in log.items()}
+    out["late"] = late
+    return reason, out

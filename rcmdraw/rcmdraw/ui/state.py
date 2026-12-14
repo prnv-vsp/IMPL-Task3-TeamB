@@ -28,7 +28,7 @@ def init() -> None:
     if "board" not in ss:
         reload_calibrations()
     ss.setdefault("robot_ip", "172.16.0.2")
-    ss.setdefault("touch_inset_mm", 30.0)     # touching the board automatically: 30 mm from the markers' inner corners
+    ss.setdefault("touch_inset_mm", 60.0)     # touching the board automatically: 60 mm from the markers' inner corners
     ss.setdefault("touch_f_stop", 3.0)        #   ... every descent stops at 3 N
     ss.setdefault("touch_plate_off", False)
     ss.setdefault("marker_mm", 47.7)          # the 4 board markers (DICT_4X4, ids 0-3), measured 14 Dec: 47.7 mm

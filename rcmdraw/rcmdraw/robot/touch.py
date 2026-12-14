@@ -11,7 +11,7 @@ plane with the nominal tool is right (Yash).
 TouchPlan is a plan for the loop (duration + plan(t) -> pos, R, push) that reacts to the force: the runner calls
 observe() every tick and the plan shortens a descent as soon as it has its contact.
 
-RCM-Draw (jobs.run_touch_board, Calibration page): the pen touches 4 points, each a set distance (30 mm) from a
+RCM-Draw (jobs.run_touch_board, Calibration page): the pen touches 4 points, each a set distance (60 mm) from a
 marker's inner corner along the diagonal towards the middle (corner_targets), placed with the camera's plane (PlaneBoard);
 the hole plate must be off.
 """
