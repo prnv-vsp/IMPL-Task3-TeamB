@@ -38,7 +38,7 @@ def defaults() -> None:
     ss.setdefault("sim_speed", 5)
     ss.setdefault("dry_run", False)
     ss.setdefault("dry_gap_mm", DRY_HOVER * 1000)
-    ss.setdefault("control", "impedance")
+    ss.setdefault("control", "position")      # stiff: follows the poses through the hole
     ss.setdefault("depth_mm", 0.0)
     ss.setdefault("depth_right", 0.0)
     ss.setdefault("depth_up", 0.0)
@@ -152,12 +152,11 @@ def page() -> None:
         st.button("Centre, default size", on_click=reset, disabled=running)
         with st.expander("Motion"):
             from ..robot.rcm_runner import axial_stop
-            st.radio("Control", ["impedance", "position"], key="control", horizontal=True, disabled=running,
+            st.radio("Control", ["position", "impedance"], key="control", horizontal=True, disabled=running,
                      format_func={"impedance": "Impedance + force", "position": "Position (stiff)"}.get,
-                     help="Impedance + force: Franka's Cartesian impedance at the pen tip, the force along the pen "
-                          "held at the set value, RCM feedback on. Position: the robot's stiff joint impedance "
-                          "controller follows the same poses (much smaller tracking error), no force control and "
-                          "no RCM feedback: the pen goes exactly to the planned depth. The safety stops stay.")
+                     help="Position (default): the robot's stiff joint impedance controller follows the poses (small tracking error, the pen stays on the hole centre), no force control and no RCM feedback: the pen goes exactly to the planned depth. Impedance + force: Franka's Cartesian impedance at the pen tip, the force along the pen "
+                          "held at the set value, RCM feedback on; compliant, it lags a few mm when the pen tilts. "
+                          "The safety stops stay in both.")
             position = ss.control == "position"
             if position:
                 st.number_input("Pen into the board (mm)", 0.0, 1.0, key="depth_mm", step=0.1, disabled=running,

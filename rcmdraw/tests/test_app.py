@@ -94,8 +94,10 @@ class AppTests(unittest.TestCase):
 
     def test_position_control(self):
         at = self.run_app()
-        self.assertEqual(at.session_state["control"], "impedance")
+        self.assertEqual(at.session_state["control"], "position")                    # the default
+        at.radio(key="control").set_value("impedance").run()
         self.assertEqual([n for n in at.number_input if n.key == "depth_mm"], [])     # only with position control
+        self.assertFalse(at.slider(key="force_n").disabled)
         at.radio(key="control").set_value("position").run()
         depth = at.number_input(key="depth_mm")
         self.assertEqual(depth.value, 0.0)

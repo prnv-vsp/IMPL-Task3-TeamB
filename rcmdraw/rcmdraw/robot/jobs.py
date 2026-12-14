@@ -84,7 +84,7 @@ CONTROL_MODES = ("impedance", "position")
 
 
 def draw_job(board, hole, strokes, rs, pen_length: float, safety=None, name: str = "drawing",
-             pen_xy=(0.0, 0.0), control: str = "impedance") -> dict:
+             pen_xy=(0.0, 0.0), control: str = "position") -> dict:
     """The JSON job for run_draw from the app's objects (BoardGeometry, Hole, [Stroke], RcmSettings, Safety).
     pen_length / pen_xy: flange -> tip in the flange frame (m), from the TCP calibration.
     control: "impedance" (Cartesian impedance + force control along the pen) or "position" (the robot's joint
@@ -153,7 +153,7 @@ def run_draw(job: dict, update, log, stop) -> None:
         safety.rcm_gain = 0.0        # the stiff joint controller holds the axis; the feedback would oscillate
     L = float(job["pen_length_m"])
     dry = rs.hover > 0
-    control = job.get("control", "impedance")
+    control = job.get("control", "position")
     if control not in CONTROL_MODES:
         raise ValueError(f"Unknown control {control!r} (one of {CONTROL_MODES}).")
     position = control == "position"

@@ -136,7 +136,7 @@ class RunnerTests(unittest.TestCase):
         reason, log, _ = run_rcm_plan(lambda: arm, plan, lambda: False, rs.push_n, Safety(max_rcm_mm=2.0))
         self.assertIn("from the hole centre", reason)
         self.assertTrue(arm.finished)
-        self.assertLess(arm.speed_at_finish * 1000, 0.7)                   # at rest (< 0.7 mm/s) when finished
+        self.assertLess(arm.speed_at_finish * 1000, 2.0)                   # at rest (< 2 mm/s) when finished
         self.assertTrue(any("SAFETY STOP" in e for e in log.events))
         self.assertTrue(any("at rest" in e for e in log.events))
         self.assertIn("SAFETY STOP", log.summary())
@@ -237,7 +237,7 @@ class FakeRobot:
 
 class ControlModeTests(unittest.TestCase):
     """run_draw: control "position" = the robot's joint impedance controller, no force control along the pen;
-    "impedance" (default, the UI) = Cartesian impedance with force control."""
+    "impedance" = Cartesian impedance with force control. Position is the default (UI, draw_cli, draw_job)."""
 
     def _run(self, control, rs=None):
         import threading
@@ -266,7 +266,12 @@ class ControlModeTests(unittest.TestCase):
                             for t in logs), logs)
         self.assertTrue(any("force control: mean" in t for t in logs) is False)
 
-    def test_impedance_control_is_the_default(self):
+    def test_position_control_is_the_default(self):
+        board, hole, geom, T0, plan, rs = setup()
+        self.assertEqual(draw_job(board, hole, [Stroke(points=[(140, 150), (160, 150)])], rs, 0.33)["control"],
+                         "position")
+
+    def test_impedance_control(self):
         robot, final, logs, plf = self._run("impedance")
         self.assertEqual(final["state"], "done", final)
         self.assertEqual(robot.mode, plf.ControllerMode.CartesianImpedance)

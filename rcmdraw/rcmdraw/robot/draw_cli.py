@@ -126,9 +126,9 @@ def main(argv=None):
     ap.add_argument("--lift", type=float, default=10.0, help="pen lift between strokes (mm)")
     ap.add_argument("--dry-run", type=float, metavar="GAP_MM", default=None,
                     help="dry run: everything GAP_MM further back along the pen, no contact (e.g. 20)")
-    ap.add_argument("--control", choices=("impedance", "position"), default="impedance",
-                    help="impedance (as the UI): Cartesian impedance + force control along the pen; position: the "
-                         "robot's stiff joint impedance controller follows the same poses, no force control")
+    ap.add_argument("--control", choices=("position", "impedance"), default="position",
+                    help="position (default, as the UI): the robot's stiff joint impedance controller follows the "
+                         "poses, no force control; impedance: Cartesian impedance + force control along the pen")
     ap.add_argument("--depth", type=float, metavar="MM", default=None,
                     help="pen target this far into the board while drawing (default: 0.3 impedance, 0.0 position)")
     ap.add_argument("--depth-right", type=float, default=0.0, metavar="MM_PER_10MM",
