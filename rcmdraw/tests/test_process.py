@@ -43,6 +43,24 @@ class ProcessTests(unittest.TestCase):
         out = json.loads(self.log.read_text())
         self.assertTrue(np.allclose(out["q"], q_home, atol=1e-9))
         self.assertGreater(out["ticks"], 2000)                    # a slow move, not a jump
+        self.assertEqual(out["threads"], 1)                       # no other Python thread during the session
+
+    def test_stop_during_a_move_and_a_big_job(self):
+        """Stop reaches the loop without a listener thread (stdin polled in the loop); a big job (a drawing with
+        many points) arrives in several pieces."""
+        q_home = home.q_rad(home.load()["q_deg"])
+        q0 = q_home + np.radians([20, -10, 5, 10, -15, 10, 30])
+        with self.env(FAKE_FRANKA_Q0=",".join(map(str, q0)), FAKE_FRANKA_REALTIME="1"):
+            r = ProcessRunner()
+            r.start({"kind": "home", "robot_ip": "fake", "pad": "x" * 300_000})
+            end = time.time() + 20
+            while time.time() < end and not 0.1 < r.status().progress < 0.9:
+                time.sleep(0.02)
+            self.assertTrue(r.status().running, r.status())
+            r.stop()
+            s = wait(r)
+        self.assertEqual(s.state, "stopped", s.message + " | " + " | ".join(s.log))
+        self.assertLess(s.progress, 1.0)
 
     def test_unknown_job(self):
         with self.env():

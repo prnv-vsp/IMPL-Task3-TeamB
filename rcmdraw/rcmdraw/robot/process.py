@@ -51,7 +51,7 @@ GROWING = ("log", "forces", "trace")
 
 class Wire:
     """Robot process side: the STATUS message from a RunStatus, the growing lists as deltas since the last one.
-    Called with the status lock held: only copies what is new (cheap), JSON is made outside the lock."""
+    Called in the job's thread right after writeOnce: only copies what is new (cheap)."""
 
     def __init__(self):
         self.n_log, self.t_force, self.n_trace = 0, float("-inf"), []
@@ -77,6 +77,42 @@ class Wire:
                 self.n_trace[i] = n
         d["trace_add"] = add
         return d
+
+
+class StdinStop:
+    """The Stop of the robot process, without a thread: is_set() looks at stdin (non-blocking, at most every
+    20 ms) for "stop" or the UI going away. Another Python thread would take the GIL in the middle of a tick:
+    readOnce() holds the GIL while it waits for the robot, so a waiting thread gets it only after readOnce
+    returns, in the loop's time to answer (lost packets: success rate down to 0.2 on the lab PC)."""
+
+    POLL_S = 0.02
+
+    def __init__(self, fd: int):
+        self.fd, self._set, self._next, self._buf = fd, False, 0.0, b""
+
+    def set(self) -> None:
+        self._set = True
+
+    def is_set(self) -> bool:
+        if self._set:
+            return True
+        now = time.monotonic()
+        if now < self._next:
+            return False
+        self._next = now + self.POLL_S
+        import select
+        try:
+            ready, _, _ = select.select([self.fd], [], [], 0)
+            if ready:
+                data = os.read(self.fd, 4096)
+                if not data:                               # EOF: the UI went away -> end the motion smoothly
+                    self._set = True
+                self._buf = (self._buf + data)[-64:]
+                if b"stop" in self._buf:
+                    self._set = True
+        except (OSError, ValueError):
+            self._set = True
+        return self._set
 
 
 def apply(status: RunStatus, d: dict) -> RunStatus:
@@ -209,39 +245,41 @@ def main():
     from rcmdraw.robot import system
     from rcmdraw.robot.jobs import JOBS, go_home_after
     from rcmdraw.version import code_version
-    job = json.loads(sys.stdin.readline())
-    lock = threading.Lock()
+    buf = b""                                          # the job: the first line on fd 0 (not sys.stdin: StdinStop
+    while b"\n" not in buf:                            # reads fd 0 itself; a big job comes in several pieces)
+        data = os.read(0, 1 << 16)
+        if not data:
+            break
+        buf += data
+    line, _, rest = buf.partition(b"\n")
+    job = json.loads(line.decode())
     status = RunStatus(state="running", message="connecting to the robot")
-    stop = threading.Event()
-
-    def update(**kw):
-        with lock:
-            for k, v in kw.items():
-                setattr(status, k, v)
-
-    def log(text):
-        with lock:
-            status.log.append(text)
-
+    stop = StdinStop(0)
+    stop._buf = rest[-64:]                             # a "stop" sent right after the job
+    if b"stop" in stop._buf:
+        stop.set()
     wire = Wire()
+    last = [0.0]
+    # No other Python thread in this process (readOnce holds the GIL, see StdinStop): the status goes out from the
+    # job's own thread, in update() / log(), at most every STATUS_EVERY_S. The loops call update() right after
+    # writeOnce, so sending (~0.05 ms) uses the time until the next robot message, not the time to answer it.
 
-    def send():
-        with lock:
-            d = wire.message(status)                   # only what is new: the GIL is free again within ~0.1 ms
-        text = json.dumps(d, default=float)
-        sys.stdout.write(f"STATUS {text}\n")
+    def send(force=False):
+        now = time.monotonic()
+        if not force and now - last[0] < STATUS_EVERY_S:
+            return
+        last[0] = now
+        sys.stdout.write(f"STATUS {json.dumps(wire.message(status), default=float)}\n")
         sys.stdout.flush()
 
-    def reporter():
-        while True:
-            send()
-            time.sleep(STATUS_EVERY_S)
+    def update(**kw):
+        for k, v in kw.items():
+            setattr(status, k, v)
+        send(force="state" in kw)                       # a new state (done, error, ...) goes out at once
 
-    def listen():
-        for line in sys.stdin:
-            if line.strip() == "stop":
-                stop.set()
-        stop.set()                                     # the UI went away: end the motion smoothly
+    def log(text):
+        status.log.append(text)
+        send()
 
     core = system.pick_core(job.get("cpu_core"))
     pinned = system.pin(core)
@@ -250,8 +288,6 @@ def main():
     log(f"robot process: {_realtime()}, {pinned}, {system.lock_memory()}; PC: " + ", ".join(facts))
     for w in warnings:
         log(f"WARNING: {w}")
-    threading.Thread(target=reporter, daemon=True).start()
-    threading.Thread(target=listen, daemon=True).start()
     gc.collect()
     gc.freeze()                                        # what exists now is never scanned again
     gc.disable()                                       # no collector pauses in the 1 kHz loop (it makes no cycles;
@@ -266,10 +302,9 @@ def main():
         update(state="error", message=f"{type(exc).__name__}: {exc}")
     finally:
         gc.enable()
-    with lock:
-        if status.state == "running":
-            status.state = "done"
-    send()
+    if status.state == "running":
+        status.state = "done"
+    send(force=True)
 
 
 if __name__ == "__main__":
