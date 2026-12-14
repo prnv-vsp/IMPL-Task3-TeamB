@@ -95,6 +95,9 @@ class RunLog:
                                                          #   commanded acceleration O_ddP_EE_c (|lin| m/s^2,
                                                          #   |rot| rad/s^2) and joint accelerations ddq_d (7)
 
+    parts: deque = field(default_factory=lambda: deque(maxlen=LAST_TICKS))   # the work after writeOnce per tick:
+                                                         #   t, sensing, run log + finish, status, next pose (s)
+
     def arrays(self) -> dict:
         return {k: np.asarray(list(v)) for k, v in self.__dict__.items()}
 
@@ -317,6 +320,7 @@ def run_rcm_plan(ctrl_start, plan: RcmPlan, stop_requested, push_n: float | None
             log.late.append((t, dt * 1000))
         if not sensed:
             sense(state, dt)
+        t_sensed = time.perf_counter()
         T = m["T"]
         log.last.append((t, dt, *Ts[:3, 3], *T[:3, 3], *Ts[:3, :3].ravel(),
                          float(getattr(state, "control_command_success_rate", np.nan)), calc, wait, after,
@@ -338,9 +342,13 @@ def run_rcm_plan(ctrl_start, plan: RcmPlan, stop_requested, push_n: float | None
             log.rcm_mm.append(m["rcm"]), log.axial_n.append(m["ax_rel"]), log.lateral_n.append(m["lat_rel"])
             log.lift_offset_mm.append(dz * 1000), log.stroke.append(plan.stroke_at(tau))
             log.rcm_corr_mm.append(float(np.linalg.norm(corr)) * 1000)
+        t_logged = time.perf_counter()
         if on_status is not None and i % STATUS_EVERY == 0:
             on_status(t, tau, T, dict(axial_n=m["ax_rel"], lateral_n=m["lat_rel"], rcm_mm=m["rcm"],
                                       stroke=plan.stroke_at(tau), stopping=clock.t_stop is not None))
+        t_status = time.perf_counter()
         i += 1
         pending = pose(t + DT_CMD, DT_CMD)                      # the next command, before its robot message comes
+        log.parts.append((t, t_sensed - t_written, t_logged - t_sensed, t_status - t_logged,
+                          time.perf_counter() - t_status))
     return reason, log, limiter

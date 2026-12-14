@@ -9,6 +9,7 @@ import sys
 import numpy as np
 
 WAITING_MS = 0.05           # readOnce returned faster: the robot's message was waiting for us (we were late)
+SLOW_AFTER_MS = 0.8         # work after writeOnce this long leaves too little of the 1 ms cycle
 
 
 def report(path: str, window_s: float = 3.0) -> str:
@@ -81,7 +82,7 @@ def ticks(d, n: int = 40) -> list[str]:
     r_alpha = L[:, 23] if has_robot else np.full(len(L), np.nan)
     ddq = L[:, 24:31] if has_robot else np.full((len(L), 7), np.nan)
     djerk = np.r_[np.zeros((1, 7)), np.abs(np.diff(ddq, axis=0)) / 1e-3]          # rad/s^3 per joint
-    jmax = np.nanmax(djerk, axis=1) if np.isfinite(djerk).any() else np.full(len(L), np.nan)
+    jmax = np.nanmax(djerk, axis=1) if np.isfinite(ddq).any() else np.full(len(L), np.nan)
     v = np.r_[np.nan, np.linalg.norm(np.diff(P, axis=0), axis=1) / 1e-3]
     k_acc = int(np.nanargmax(acc))
     out.append(f"largest commanded acceleration (ours) {acc[k_acc]:.3f} m/s^2 at t = {t[k_acc]:.3f} s "
@@ -97,6 +98,20 @@ def ticks(d, n: int = 40) -> list[str]:
                    f"step {djerk[k3, j] * 1e-3:.4f} rad/s^2 in one tick (joint {j + 1}) at t = {t[k3]:.3f} s "
                    f"({len(L) - 1 - k3} before the end); last tick ddq_d = "
                    + " ".join(f"{x:+.3f}" for x in ddq[-1]))
+    if "parts" in d and len(d["parts"]) and np.isfinite(after).any():
+        W = np.asarray(d["parts"], float)                    # t, sensing, run log, status, next pose (s)
+        idx = {round(float(x), 6): j for j, x in enumerate(W[:, 0])}
+        slow = [k for k in range(1, len(L)) if after[k] > SLOW_AFTER_MS]
+        out.append(f"work after writeOnce over {SLOW_AFTER_MS:g} ms in {len(slow)} of the last {len(L)} ticks"
+                   + (":" if slow else ""))
+        for k in sorted(slow, key=lambda k: -after[k])[:6]:
+            j = idx.get(round(float(t[k - 1]), 6))           # after[k]: the work after the command of tick k-1
+            if j is None:
+                continue
+            ms = W[j, 1:] * 1000
+            out.append(f"  after the command at t = {t[k - 1]:.3f} s: {after[k]:.2f} ms = sensing {ms[0]:.2f}, run log "
+                       f"{ms[1]:.2f}, status to the UI {ms[2]:.2f}, next pose {ms[3]:.2f}, outside our code "
+                       f"{after[k] - ms.sum():.2f} ms")
     if np.isfinite(dz).any():
         out.append(f"force control shift dz: last 300 ticks {np.nanmin(dz):+.1f} .. {np.nanmax(dz):+.1f} µm, "
                    f"largest step {np.nanmax(np.abs(np.diff(dz))):.3f} µm per tick")
