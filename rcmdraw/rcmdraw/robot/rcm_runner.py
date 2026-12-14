@@ -90,7 +90,10 @@ class RunLog:
                                                          #   our computing time (s, readOnce -> writeOnce),
                                                          #   time in readOnce (s; ~0: the robot's message was
                                                          #   already waiting), our work after the previous
-                                                         #   writeOnce (s: status, live view, run log)
+                                                         #   writeOnce (s: status, live view, run log),
+                                                         #   force control shift dz (m), the robot's own
+                                                         #   commanded acceleration O_ddP_EE_c (|lin| m/s^2,
+                                                         #   |rot| rad/s^2) and joint accelerations ddq_d (7)
 
     def arrays(self) -> dict:
         return {k: np.asarray(list(v)) for k, v in self.__dict__.items()}
@@ -222,6 +225,9 @@ def run_rcm_plan(ctrl_start, plan: RcmPlan, stop_requested, push_n: float | None
             if clock.t_stop is not None:
                 log.events.append(f"{t:.2f} s: {reason}")
         m.update(T=T, F=F, f_ax=f_ax, ax_rel=ax_rel, lat_rel=lat_rel, rcm=rcm, dq=getattr(state, "dq", None))
+        ddP, ddq = getattr(state, "O_ddP_EE_c", None), getattr(state, "ddq_d", None)   # what the robot made of it
+        m["robot"] = ((*(np.linalg.norm(np.asarray(ddP, float).reshape(2, 3), axis=1)),) if ddP is not None
+                      else (np.nan, np.nan)) + (tuple(float(x) for x in ddq) if ddq is not None else (np.nan,) * 7)
 
     def pose(t_at, dt):
         """The plan time one step on and the pose to command there, with the forces last sensed:
@@ -313,7 +319,8 @@ def run_rcm_plan(ctrl_start, plan: RcmPlan, stop_requested, push_n: float | None
             sense(state, dt)
         T = m["T"]
         log.last.append((t, dt, *Ts[:3, 3], *T[:3, 3], *Ts[:3, :3].ravel(),
-                         float(getattr(state, "control_command_success_rate", np.nan)), calc, wait, after))
+                         float(getattr(state, "control_command_success_rate", np.nan)), calc, wait, after,
+                         dz, *m["robot"]))
         if finish:
             break
         if done:                                                # the plan is over: finish only once at rest
