@@ -347,10 +347,19 @@ def run_touch_board(job: dict, update, log, stop) -> None:
                    else f"moving ({n_done}/{len(names)} touched)")
 
         update(message="moving above the first point", force_stop=f_stop)
-        reason, _ = run_pose_control(lambda: robot.start_cartesian_pose_control(plf.ControllerMode.JointImpedance),
-                                     plan, board.normal, f_stop + 5.0, stop.is_set, on_status, settle_s=0.3,
-                                     observe=observe, finished=finished,
-                                     force_check=lambda tau, f: plan.safety(tau, f, f_stop + 5.0, 4.0))
+        late = []
+        try:
+            reason, plog = run_pose_control(
+                lambda: robot.start_cartesian_pose_control(plf.ControllerMode.JointImpedance), plan, board.normal,
+                f_stop + 5.0, stop.is_set, on_status, settle_s=0.3, observe=observe, finished=finished,
+                force_check=lambda tau, f: plan.safety(tau, f, f_stop + 5.0, 4.0))
+            late = plog["late"]
+        finally:
+            done = [f"{n}: {'%+.2f mm' % h if h is not None else 'no contact'}"
+                    for n, h in zip(plan.result().names, plan.result().heights_mm)]
+            log("touched so far vs the camera's plane: " + ", ".join(done))
+        if late:
+            log(f"{len(late)} late ticks (> 1.5 ms, longest {max(ms for _, ms in late):.1f} ms): the PC was late")
         res = plan.result()
         for name, c, h, fm in zip(res.names, res.contacts, res.heights_mm, res.forces_max):
             log(f"{name}: " + (f"contact {h:+.2f} mm from the camera's plane at "
