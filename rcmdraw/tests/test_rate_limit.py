@@ -100,6 +100,10 @@ class LimiterTests(unittest.TestCase):
         rng = np.random.default_rng(1)
         for w in rng.normal(scale=0.01, size=(100, 3)):
             np.testing.assert_allclose(rl.rotvec(rl.rotmat(w)), w, atol=1e-12)
+            R = rl.rotmat(w * 30)                       # the loop's float versions give the same
+            np.testing.assert_allclose(rl._rotvec(tuple(R.ravel())), rl.rotvec(R), atol=1e-12)
+            np.testing.assert_allclose(np.reshape(rl._rotmat_mul(tuple(w), tuple(R.ravel())), (3, 3)),
+                                       rl.rotmat(w) @ R, atol=1e-12)
 
 
 if __name__ == "__main__":

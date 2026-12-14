@@ -28,23 +28,8 @@ TRANS = (3.0 * MARGIN, 9.0 * MARGIN, 4500.0 * MARGIN)
 ROT = (2.5 * MARGIN, 17.0 * MARGIN, 8500.0 * MARGIN)
 
 
-def _clamp(x: np.ndarray, limit: float) -> np.ndarray:
-    n = math.sqrt(float(x @ x))
-    return x * (limit / n) if n > limit else x
-
-
-def limit_rate(limits, v_cmd, v_last, a_last) -> tuple[np.ndarray, np.ndarray]:
-    """libfranka's limitRate for a 3-vector: (velocity, acceleration) to command, given the wanted velocity and the
-    last accepted velocity and acceleration."""
-    v_max, a_max, j_max = limits
-    jerk = _clamp(((v_cmd - v_last) / DT - a_last) / DT, j_max)
-    acc = _clamp(a_last + jerk * DT, a_max)
-    vel = _clamp(v_last + acc * DT, v_max)
-    return vel, (vel - v_last) / DT
-
-
 def rotvec(R: np.ndarray) -> np.ndarray:
-    """Rotation vector (axis * angle) of a rotation matrix (small angles here: one tick)."""
+    """Rotation vector (axis * angle) of a rotation matrix (numpy; the loop uses _rotvec)."""
     c = max(-1.0, min(1.0, (R[0, 0] + R[1, 1] + R[2, 2] - 1.0) / 2.0))
     w = np.array([R[2, 1] - R[1, 2], R[0, 2] - R[2, 0], R[1, 0] - R[0, 1]])
     angle = math.acos(c)
@@ -64,14 +49,70 @@ def rotmat(w: np.ndarray) -> np.ndarray:
     return np.eye(3) + math.sin(angle) * K + (1.0 - math.cos(angle)) * (K @ K)
 
 
-def orthonormal(R: np.ndarray) -> np.ndarray:
-    """The nearest-enough rotation matrix (Gram-Schmidt on the columns x, y). libfranka rejects a pose whose
-    rotation is off orthonormal by more than 1e-5 ("invalid transformation ... column major"): built on the
-    robot's O_T_EE_c tick after tick, tiny rounding errors would add up to that."""
-    x = R[:, 0] / math.sqrt(float(R[:, 0] @ R[:, 0]))
-    z = np.cross(x, R[:, 1])
-    z /= math.sqrt(float(z @ z))
-    return np.column_stack((x, np.cross(z, x), z))
+# ---- the limiter on plain floats, for the 1 kHz loop: numpy costs ~1 us per call on 3-vectors, and the limiter has
+# dozens of them (0.11 ms median per tick with numpy, the loop's whole budget for computing is ~0.4 ms).
+# R: row-major 9-tuple, vectors: 3-tuples.
+
+def _mul_t(A, B):
+    """A @ B.T"""
+    return tuple(A[3 * i] * B[3 * j] + A[3 * i + 1] * B[3 * j + 1] + A[3 * i + 2] * B[3 * j + 2]
+                 for i in range(3) for j in range(3))
+
+
+def _rotvec(R):
+    c = max(-1.0, min(1.0, (R[0] + R[4] + R[8] - 1.0) / 2.0))
+    w = (R[7] - R[5], R[2] - R[6], R[3] - R[1])
+    angle = math.acos(c)
+    s = math.sin(angle)
+    f = 0.5 if s < 1e-9 else angle / (2.0 * s)
+    return (w[0] * f, w[1] * f, w[2] * f)
+
+
+def _rotmat_mul(w, R):
+    """rotmat(w) @ R, then made orthonormal (Gram-Schmidt): libfranka rejects a rotation off orthonormal by more
+    than 1e-5, and built on the robot's O_T_EE_c tick after tick, tiny rounding errors would add up to that."""
+    angle = math.sqrt(w[0] * w[0] + w[1] * w[1] + w[2] * w[2])
+    if angle < 1e-12:
+        M = R
+    else:
+        x, y, z = w[0] / angle, w[1] / angle, w[2] / angle
+        s, c = math.sin(angle), 1.0 - math.cos(angle)
+        Q = (1 - c * (y * y + z * z), -s * z + c * x * y, s * y + c * x * z,
+             s * z + c * x * y, 1 - c * (x * x + z * z), -s * x + c * y * z,
+             -s * y + c * x * z, s * x + c * y * z, 1 - c * (x * x + y * y))
+        M = tuple(Q[3 * i] * R[j] + Q[3 * i + 1] * R[3 + j] + Q[3 * i + 2] * R[6 + j]
+                  for i in range(3) for j in range(3))
+    x0, x1, x2 = M[0], M[3], M[6]                         # Gram-Schmidt on the columns x, y
+    n = math.sqrt(x0 * x0 + x1 * x1 + x2 * x2)
+    x0, x1, x2 = x0 / n, x1 / n, x2 / n
+    y0, y1, y2 = M[1], M[4], M[7]
+    z0, z1, z2 = x1 * y2 - x2 * y1, x2 * y0 - x0 * y2, x0 * y1 - x1 * y0
+    n = math.sqrt(z0 * z0 + z1 * z1 + z2 * z2)
+    z0, z1, z2 = z0 / n, z1 / n, z2 / n
+    y0, y1, y2 = z1 * x2 - z2 * x1, z2 * x0 - z0 * x2, z0 * x1 - z1 * x0
+    return (x0, y0, z0, x1, y1, z1, x2, y2, z2)
+
+
+def _clamp3(x, limit):
+    n = math.sqrt(x[0] * x[0] + x[1] * x[1] + x[2] * x[2])
+    if n > limit:
+        f = limit / n
+        return (x[0] * f, x[1] * f, x[2] * f)
+    return x
+
+
+def _limit_rate3(limits, v_cmd, v_last, a_last):
+    v_max, a_max, j_max = limits
+    jerk = _clamp3(tuple(((v_cmd[k] - v_last[k]) / DT - a_last[k]) / DT for k in range(3)), j_max)
+    acc = _clamp3(tuple(a_last[k] + jerk[k] * DT for k in range(3)), a_max)
+    vel = _clamp3(tuple(v_last[k] + acc[k] * DT for k in range(3)), v_max)
+    return vel, tuple((vel[k] - v_last[k]) / DT for k in range(3))
+
+
+def _split(flat):
+    """Column-major 16 (libfranka) -> (p, R row-major)."""
+    f = [float(x) for x in flat]
+    return (f[12], f[13], f[14]), (f[0], f[4], f[8], f[1], f[5], f[9], f[2], f[6], f[10])
 
 
 class CartesianLimiter:
@@ -79,11 +120,12 @@ class CartesianLimiter:
     robot's last accepted command, its velocity and acceleration); without them (simulations) our own last
     command and its finite differences."""
 
+    ZERO = (0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
+
     def __init__(self):
-        self.T_last = None                               # our fallback: what we sent last
-        self.want_last = None                            # the plan's pose of the last tick
-        self.v = np.zeros(6)
-        self.a = np.zeros(6)
+        self.last = None                                 # our fallback: what we sent last (p, R)
+        self.want_last = None                            # the plan's pose of the last tick (p, R)
+        self.v, self.a = self.ZERO, self.ZERO
         self.limited = 0                                 # ticks where the command was not the plan
         self.source = ""                                 # what it limits against (for the run log)
 
@@ -93,29 +135,30 @@ class CartesianLimiter:
         ddP = getattr(state, "O_ddP_EE_c", None)
         if Tc is not None and dP is not None and ddP is not None:
             self.source = "the robot's accepted command (O_T_EE_c, O_dP_EE_c, O_ddP_EE_c)"
-            T = np.asarray(Tc, float).reshape(4, 4, order="F")
-            return T, np.asarray(dP, float), np.asarray(ddP, float)
+            return _split(Tc), tuple(float(x) for x in dP), tuple(float(x) for x in ddP)
         self.source = ("our own last command (the robot state has no O_dP_EE_c / O_ddP_EE_c: a lost command "
                        "is not seen)")
-        if self.T_last is None:
-            T = np.asarray(Tc if Tc is not None else state.O_T_EE, float).reshape(4, 4, order="F")
-            return T, np.zeros(6), np.zeros(6)
-        return self.T_last, self.v, self.a
+        if self.last is None:
+            return _split(Tc if Tc is not None else state.O_T_EE), self.ZERO, self.ZERO
+        return self.last, self.v, self.a
 
     def limit(self, T_want: np.ndarray, state) -> np.ndarray:
-        T0, dP, ddP = self._accepted(state)
-        p0, R0 = T0[:3, 3], T0[:3, :3]
-        prev = self.want_last if self.want_last is not None else T0
+        (p0, R0), dP, ddP = self._accepted(state)
+        f = T_want.tolist()
+        pw = (f[0][3], f[1][3], f[2][3])
+        Rw = (*f[0][:3], *f[1][:3], *f[2][:3])
+        pp, Rp = self.want_last if self.want_last is not None else (p0, R0)
         # the plan's velocity, plus the pull back: where the plan was last tick vs what the robot accepted
-        v_want = (T_want[:3, 3] - prev[:3, 3]) / DT + GAIN * (prev[:3, 3] - p0)
-        w_want = rotvec(T_want[:3, :3] @ prev[:3, :3].T) / DT + GAIN * rotvec(prev[:3, :3] @ R0.T)
-        self.want_last = np.array(T_want, float)
-        v, a = limit_rate(TRANS, v_want, dP[:3], ddP[:3])
-        w, alpha = limit_rate(ROT, w_want, dP[3:], ddP[3:])
-        T = np.eye(4)
-        T[:3, 3] = p0 + v * DT
-        T[:3, :3] = orthonormal(rotmat(w * DT) @ R0)       # never drifts off a rotation
-        if float(np.abs(T[:3, 3] - T_want[:3, 3]).max()) > 1e-7:
+        v_want = tuple((pw[k] - pp[k]) / DT + GAIN * (pp[k] - p0[k]) for k in range(3))
+        w1, w2 = _rotvec(_mul_t(Rw, Rp)), _rotvec(_mul_t(Rp, R0))
+        w_want = tuple(w1[k] / DT + GAIN * w2[k] for k in range(3))
+        self.want_last = (pw, Rw)
+        v, a = _limit_rate3(TRANS, v_want, dP[:3], ddP[:3])
+        w, alpha = _limit_rate3(ROT, w_want, dP[3:], ddP[3:])
+        p = (p0[0] + v[0] * DT, p0[1] + v[1] * DT, p0[2] + v[2] * DT)
+        R = _rotmat_mul((w[0] * DT, w[1] * DT, w[2] * DT), R0)    # never drifts off a rotation
+        if max(abs(p[0] - pw[0]), abs(p[1] - pw[1]), abs(p[2] - pw[2])) > 1e-7:
             self.limited += 1
-        self.T_last, self.v, self.a = T, np.r_[v, w], np.r_[a, alpha]
-        return T
+        self.last, self.v, self.a = (p, R), (*v, *w), (*a, *alpha)
+        return np.array(((R[0], R[1], R[2], p[0]), (R[3], R[4], R[5], p[1]), (R[6], R[7], R[8], p[2]),
+                         (0.0, 0.0, 0.0, 1.0)))
