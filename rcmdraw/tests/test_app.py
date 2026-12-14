@@ -162,6 +162,14 @@ class AppTests(unittest.TestCase):
         at.toggle(key="dry_run").set_value(True).run()                 # other settings: the plot is stale
         self.assertTrue(any("plot again" in c.value for c in at.caption))
 
+    def test_diagnosis_without_robot(self):
+        at = AppTest.from_file(APP, default_timeout=60)
+        at.session_state["mode"] = "Calibration"
+        at.session_state["diag_on"] = True
+        at.run()
+        self.assertEqual([e.value for e in at.exception], [])
+        self.assertTrue(any("field of view" in c.value or "No camera" in c.value for c in list(at.caption) + list(at.info)))
+
     def test_touched_board_and_hole(self):
         """Calibration: points touched with the pen (recorded before) fit a plane / a circle and are saved."""
         self.calibrate()

@@ -28,7 +28,7 @@ def init() -> None:
     if "board" not in ss:
         reload_calibrations()
     ss.setdefault("robot_ip", "172.16.0.2")
-    ss.setdefault("marker_mm", 50.0)
+    ss.setdefault("marker_mm", 47.7)          # the 4 board markers (DICT_4X4, ids 0-3), measured 14 Dec: 47.7 mm
     ss.setdefault("camera_source", "auto")
     ss.setdefault("runner", PlaybackRunner())
     ss.setdefault("drawing", None)           # SvgDrawing
