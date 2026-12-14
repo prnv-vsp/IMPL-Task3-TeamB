@@ -33,7 +33,41 @@ def report(path: str, window_s: float = 3.0) -> str:
         lines.append(f"{t[k]:6.2f} {d['plan_t'][k]:7.2f} {int(d['stroke'][k]):5d} {d['rcm_mm'][k]:7.2f} "
                      f"{sp * 1000:10.1f} {np.linalg.norm(err[k]):7.2f} {along:8.2f} {side:8.2f} "
                      f"{d['axial_n'][k]:8.2f} {d['lateral_n'][k]:7.2f} {d['rcm_corr_mm'][k]:8.2f}")
+    lines += ticks(d)
     return "\n".join(lines)
+
+
+def ticks(d, n: int = 40) -> list[str]:
+    """Timing and the command of the last ticks (run logs from 14 Dec on): a lost control packet makes a tick
+    2+ ms long; the command then jumps, which the robot sees as an acceleration step (a reflex like
+    cartesian_motion_generator_acceleration_discontinuity). Acceleration of the commanded tip per tick (m/s^2,
+    Franka's limit 13) and of its rotation (rad/s^2, limit 25), both as the robot computes it: 1 ms per command."""
+    out = []
+    if "late" in d.files:
+        late = np.asarray(d["late"])
+        out.append(f"late ticks (> 1.5 ms): {len(late)}" + (
+            f", longest {late[:, 1].max():.1f} ms, at " + ", ".join(f"{t:.2f} s ({ms:.1f} ms)" for t, ms in late[-8:])
+            if len(late) else ""))
+    if "last" not in d.files or len(d["last"]) < 4:
+        return out
+    L = np.asarray(d["last"], float)
+    t, per = L[:, 0], L[:, 1] * 1000
+    P = L[:, 2:5]
+    R = L[:, 8:17].reshape(-1, 3, 3)
+    acc = np.r_[np.nan, np.nan, np.linalg.norm(np.diff(P, 2, axis=0), axis=1) / 1e-6]
+
+    def angle(A, B):
+        return np.arccos(np.clip((np.trace(A @ B.T) - 1) / 2, -1, 1))
+    w = np.array([angle(R[k + 1], R[k]) for k in range(len(R) - 1)]) / 1e-3
+    alpha = np.r_[np.nan, np.nan, np.abs(np.diff(w)) / 1e-3]
+    out.append(f"last {len(L)} ticks: period max {per.max():.1f} ms; commanded acceleration max "
+               f"{np.nanmax(acc):.2f} m/s^2 (limit 13), rotation max {np.nanmax(alpha):.1f} rad/s^2 (limit 25)")
+    out.append("     t     period_ms  cmd_speed_mm/s  cmd_acc_m/s2  rot_acc_rad/s2  lag_mm")
+    v = np.r_[np.nan, np.linalg.norm(np.diff(P, axis=0), axis=1) / 1e-3]
+    for k in range(max(len(L) - n, 0), len(L)):
+        out.append(f"{t[k]:9.3f} {per[k]:9.2f} {v[k] * 1000:14.1f} {acc[k]:13.2f} {alpha[k]:15.1f} "
+                   f"{np.linalg.norm(L[k, 5:8] - P[k]) * 1000:7.2f}")
+    return out
 
 
 if __name__ == "__main__":
