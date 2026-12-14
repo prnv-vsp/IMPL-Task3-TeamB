@@ -89,18 +89,22 @@ ADMITTANCE_DEPTH = 0.0001     # m: planned depth into the board while drawing wi
 
 
 def draw_job(board, hole, strokes, rs, pen_length: float, safety=None, name: str = "drawing",
-             pen_xy=(0.0, 0.0), control: str = "position") -> dict:
+             pen_xy=(0.0, 0.0), control: str = "position", force_along: str = "pen") -> dict:
     """The JSON job for run_draw from the app's objects (BoardGeometry, Hole, [Stroke], RcmSettings, Safety).
     pen_length / pen_xy: flange -> tip in the flange frame (m), from the TCP calibration.
     control: "position" (the robot's joint impedance controller follows the poses stiffly, no force control: the
     pen goes to the planned depth), "admittance" (the same stiff controller for everything; only while the pen is on
     the board, our force control moves the pose along the pen axis to hold the set force; approach, insertion,
     tilting and moves between strokes stay pure position control) or "impedance" (Cartesian impedance + force
-    control along the pen, compliant everywhere)."""
+    control along the pen, compliant everywhere). force_along ("admittance"): "pen" (the force along the pen axis)
+    or "normal" (the force along the board normal, the tip pressed straight down onto the board)."""
     from dataclasses import asdict
     if control not in CONTROL_MODES:
         raise ValueError(f"control must be one of {CONTROL_MODES}, not {control!r}")
+    if force_along not in ("pen", "normal"):
+        raise ValueError(f"force_along must be 'pen' or 'normal', not {force_along!r}")
     return {"kind": "draw", "name": name, "pen_length_m": float(pen_length), "control": control,
+            "force_along": force_along,
             "pen_xy_m": [float(pen_xy[0]), float(pen_xy[1])],
             "board": {"width_mm": board.width_mm, "height_mm": board.height_mm, "margin_mm": board.margin_mm,
                       "T_base_drawing": np.asarray(board.T_base_drawing, float).tolist(), "source": board.source},
@@ -166,6 +170,7 @@ def run_draw(job: dict, update, log, stop) -> None:
         raise ValueError(f"Unknown control {control!r} (one of {CONTROL_MODES}).")
     position = control == "position"
     stiff = control in ("position", "admittance")          # the robot's joint impedance controller
+    along = job.get("force_along", "pen") if control == "admittance" else "pen"
     push = None if dry or position else rs.push_n          # position control: no force control along the pen
 
     update(message="connecting to the robot (FCI)")
@@ -202,8 +207,10 @@ def run_draw(job: dict, update, log, stop) -> None:
         plan = rcm_strokes_plan(geom, board, strokes, T0[:3, 3], T0[:3, :3], rs)
         log(f"{job.get('name', 'drawing')}: {len(strokes)} strokes, plan {plan.duration:.1f} s, pen {L * 1000:.1f} mm "
             f"flange -> tip, " + ("POSITION control (joint impedance), " if position
-                                   else "POSITION control, force control along the pen only on the board "
-                                        f"(admittance, gain {ADMITTANCE_GAIN:g} m/s/N), " if stiff
+                                   else "POSITION control, force control "
+                                        + ("along the board normal" if along == "normal" else "along the pen")
+                                        + f" only on the board (admittance, gain {ADMITTANCE_GAIN:g} m/s/N), "
+                                   if stiff
                                    else "impedance control, ")
             + ("RCM feedback off, " if safety.rcm_gain <= 0 else "")
             + (f"DRY RUN {rs.hover * 1000:.0f} mm retracted" if dry else f"{rs.push_n:g} N along the pen" if push
@@ -248,7 +255,7 @@ def run_draw(job: dict, update, log, stop) -> None:
         try:
             reason, runlog, limiter = run_rcm_plan(
                 lambda: robot.start_cartesian_pose_control(mode), plan, stop.is_set, push, safety, on_status,
-                runlog=runlog, force_gain=ADMITTANCE_GAIN if control == "admittance" else None)
+                runlog=runlog, force_gain=ADMITTANCE_GAIN if control == "admittance" else None, force_along=along)
         except Exception as exc:                          # a libfranka error (reflex, discontinuity): keep the log
             log(f"run (ended by {type(exc).__name__}): " + runlog.summary())
             save(runlog, f"{type(exc).__name__}: {exc}")

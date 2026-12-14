@@ -95,17 +95,23 @@ class RunLog:
 
 def run_rcm_plan(ctrl_start, plan: RcmPlan, stop_requested, push_n: float | None, safety: Safety = None,
                  on_status=None, settle_s: float = 0.5, runlog: RunLog | None = None,
-                 force_gain: float | None = None) -> tuple[str, RunLog, ContactForceLimiter | None]:
+                 force_gain: float | None = None,
+                 force_along: str = "pen") -> tuple[str, RunLog, ContactForceLimiter | None]:
     """Execute `plan` through a Cartesian pose control session (ctrl_start() -> libfranka control object; O_T_EE
     must be the pen tip). runlog: fill this RunLog (the caller keeps it if libfranka raises mid-run).
     push_n None: no force control (dry run). force_gain: m/s per N of the force control along the pen (None: the
-    limiter's default, for the compliant Cartesian impedance; a stiff joint controller needs less). on_status(t, plan_t, T_measured, info) every
+    limiter's default, for the compliant Cartesian impedance; a stiff joint controller needs less).
+    force_along: "pen" (the force along the pen axis is held, the tip moves along the axis: the drawn point stays)
+    or "normal" (the force along the board normal is held, the tip moves along the normal and the pen axis is turned
+    to keep passing the hole centre: the drawn point moves by depth x tan(tilt), ~0.05 mm). on_status(t, plan_t, T_measured, info) every
     20 ms with info = dict(axial_n, lateral_n, rcm_mm, stroke, stopping).
     At the end, and after a stop, the last pose is held until the arm is at rest (every joint < REST_DQ for REST_S,
     at most HOLD_MAX_S) before the motion is finished: libfranka rejects finishing while the arm still moves ("Motion
     finished commanded, but the robot is still moving", a compliant arm lags the plan by mm).
     Returns (reason, run log, the force limiter or None). reason: "done", "stopped by the user" or "... STOP: ..."."""
     import pylibfranka as plf
+    if force_along not in ("pen", "normal"):
+        raise ValueError(f"force_along must be 'pen' or 'normal', not {force_along!r}")
     safety = safety or Safety()
     geom = plan.geom
     c, n_board = geom.c, geom.n_board
@@ -200,9 +206,14 @@ def run_rcm_plan(ctrl_start, plan: RcmPlan, stop_requested, push_n: float | None
             Tc[:3, :3], Tc[:3, 3] = R, pos
         else:
             (u, v, lift), _ = virt
-            if limiter is not None:
-                dz = float(limiter(lift, f_ax, dt))             # > 0: retracted further along the axis
-            Tc = geom.pose(u, v, lift + dz)
+            if limiter is not None and force_along == "normal":
+                cos_t = float(-geom.direction(u, v) @ n_board)  # the planned tip height above the board: lift * cos
+                dz = float(limiter(lift * cos_t, abs(float(F @ n_board)), dt))   # > 0: further up along the normal
+                Tc = geom.pose_at_tip(geom.tip(u, v, lift) + dz * n_board)
+            else:
+                if limiter is not None:
+                    dz = float(limiter(lift, f_ax, dt))         # > 0: retracted further along the axis
+                Tc = geom.pose(u, v, lift + dz)
             Tc[:3, 3] += corr
         finish = False
         if done:                                                # the plan is over: finish only once at rest
