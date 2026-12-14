@@ -75,15 +75,52 @@ def ticks(d, n: int = 40) -> list[str]:
                + (f"; work after writeOnce max {np.nanmax(after):.2f} ms; the robot's message already waiting "
                   f"(readOnce < {WAITING_MS:g} ms) in {int(np.sum(wait < WAITING_MS))} ticks"
                   if np.isfinite(after).any() else ""))
-    out.append("     t     period_ms  cmd_speed_mm/s  cmd_acc_m/s2  rot_acc_rad/s2  lag_mm  success  calc_ms  wait_ms"
-               "  after_ms")
+    has_robot = L.shape[1] > 30
+    dz = L[:, 21] * 1e6 if has_robot else np.full(len(L), np.nan)                   # µm
+    r_acc = L[:, 22] if has_robot else np.full(len(L), np.nan)
+    r_alpha = L[:, 23] if has_robot else np.full(len(L), np.nan)
+    ddq = L[:, 24:31] if has_robot else np.full((len(L), 7), np.nan)
+    djerk = np.r_[np.zeros((1, 7)), np.abs(np.diff(ddq, axis=0)) / 1e-3]          # rad/s^3 per joint
+    jmax = np.nanmax(djerk, axis=1) if np.isfinite(djerk).any() else np.full(len(L), np.nan)
     v = np.r_[np.nan, np.linalg.norm(np.diff(P, axis=0), axis=1) / 1e-3]
     k_acc = int(np.nanargmax(acc))
-    out.append(f"largest commanded acceleration at t = {t[k_acc]:.3f} s ({len(L) - 1 - k_acc} ticks before the end)")
+    out.append(f"largest commanded acceleration (ours) {acc[k_acc]:.3f} m/s^2 at t = {t[k_acc]:.3f} s "
+               f"({len(L) - 1 - k_acc} ticks before the end)")
+    if np.isfinite(r_acc).any():
+        k1, k2 = int(np.nanargmax(r_acc)), int(np.nanargmax(r_alpha))
+        out.append(f"ROBOT's commanded acceleration O_ddP_EE_c: max {r_acc[k1]:.3f} m/s^2 at t = {t[k1]:.3f} s "
+                   f"({len(L) - 1 - k1} before the end), rotation max {r_alpha[k2]:.3f} rad/s^2 at t = {t[k2]:.3f} s")
+    if np.isfinite(jmax).any():
+        k3 = int(np.nanargmax(jmax))
+        j = int(np.nanargmax(djerk[k3]))
+        out.append(f"ROBOT's joint accelerations ddq_d: max |ddq_d| {np.nanmax(np.abs(ddq)):.3f} rad/s^2; largest "
+                   f"step {djerk[k3, j] * 1e-3:.4f} rad/s^2 in one tick (joint {j + 1}) at t = {t[k3]:.3f} s "
+                   f"({len(L) - 1 - k3} before the end); last tick ddq_d = "
+                   + " ".join(f"{x:+.3f}" for x in ddq[-1]))
+    if np.isfinite(dz).any():
+        out.append(f"force control shift dz: last 300 ticks {np.nanmin(dz):+.1f} .. {np.nanmax(dz):+.1f} µm, "
+                   f"largest step {np.nanmax(np.abs(np.diff(dz))):.3f} µm per tick")
+    out.append("     t    per_ms  speed_mm/s  acc_m/s2  rot_acc  lag_mm  success  calc_ms  wait_ms   dz_um  "
+               "rob_acc  rob_rot  ddq_step")
+    def row(k):
+        return (f"{t[k]:9.3f} {per[k]:6.2f} {v[k] * 1000:11.3f} {acc[k]:9.3f} {alpha[k]:8.2f} "
+                f"{np.linalg.norm(L[k, 5:8] - P[k]) * 1000:7.2f} {rate[k]:8.3f} {calc[k]:8.3f} {wait[k]:8.3f} "
+                f"{dz[k]:7.1f} {r_acc[k]:8.3f} {r_alpha[k]:8.3f} {jmax[k] * 1e-3:9.4f}")
+    shown = set(range(max(len(L) - n, 0), len(L)))
+    marks = {k_acc: "our largest acceleration"}
+    if np.isfinite(r_acc).any():
+        marks.setdefault(int(np.nanargmax(r_acc)), "the robot's largest acceleration")
+    if np.isfinite(jmax).any() and np.nanmax(jmax) > 0:
+        marks.setdefault(int(np.nanargmax(jmax)), "the robot's largest joint acceleration step")
+    for k0, what in sorted(marks.items()):
+        ks = [k for k in range(max(k0 - 3, 0), min(k0 + 4, len(L))) if k not in shown]
+        if ks:
+            out.append(f"  around {what} (t = {t[k0]:.3f} s):")
+            out += [row(k) + ("  <--" if k == k0 else "") for k in ks]
+            shown.update(ks)
+    out.append("  the last ticks:")
     for k in range(max(len(L) - n, 0), len(L)):
-        out.append(f"{t[k]:9.3f} {per[k]:9.2f} {v[k] * 1000:14.1f} {acc[k]:13.2f} {alpha[k]:15.1f} "
-                   f"{np.linalg.norm(L[k, 5:8] - P[k]) * 1000:7.2f} {rate[k]:8.3f} {calc[k]:8.3f} {wait[k]:8.3f} "
-                   f"{after[k]:9.3f}")
+        out.append(row(k) + ("  <--" if k in marks else ""))
     return out
 
 
