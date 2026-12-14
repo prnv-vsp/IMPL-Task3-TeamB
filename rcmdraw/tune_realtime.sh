@@ -6,7 +6,9 @@
 #   sudo ./tune_realtime.sh --undo                   # the values from before the last run
 # Run it with the robot idle: the network link may drop for a moment.
 #   - CPU governor performance on every core
-#   - no CPU sleep states (waking from one made the robot's answers late)
+#   - no CPU sleep states on the robot core (waking from one made the robot's answers late). Only there: with
+#     all cores awake the lab PC hit its power limit, the robot core ran at 3.5 instead of 4.7 GHz and our loop
+#     needed twice as long per tick (loop benchmark, 14 Dec); the other cores may sleep
 #   - the robot's network card hands over every packet at once (rx-usecs 0), no energy saving (EEE off)
 #   - memlock unlimited, rtprio 99 for the app (its robot process inherits them)
 #   - the robot core to itself, without a reboot: every other process and every device interrupt moved to the
@@ -73,12 +75,19 @@ fi
 # ---------------------------------------------------------------- tune
 echo performance | tee $GOVS > /dev/null
 N=0; FAIL=0
-for f in $SLEEP; do
+for f in /sys/devices/system/cpu/cpu$CORE/cpuidle/state[1-9]*/disable; do
     [ -f "$f" ] || continue
     echo 1 > "$f" 2>/dev/null && N=$((N + 1)) || FAIL=$((FAIL + 1))
 done
-[ "$N" -gt 0 ] && echo "CPU sleep states: off ($N states on all cores$([ "$FAIL" -gt 0 ] && echo ", $FAIL not settable"))" \
-    || echo "WARNING: no CPU sleep states found to switch off (/sys/devices/system/cpu/cpu*/cpuidle)"
+[ "$N" -gt 0 ] && echo "CPU sleep states: off on core $CORE ($N states$([ "$FAIL" -gt 0 ] && echo ", $FAIL not settable"))" \
+    || echo "WARNING: no CPU sleep states found on core $CORE (/sys/devices/system/cpu/cpu$CORE/cpuidle)"
+# the other cores: as before the first tuning (an earlier version switched sleep off on all of them)
+if [ -f "$SAVE/cstates" ]; then
+    while read -r f v; do
+        case "$f" in /sys/devices/system/cpu/cpu$CORE/*) ;; *) echo "$v" > "$f" 2>/dev/null ;; esac
+    done < "$SAVE/cstates"
+    echo "CPU sleep states on the other cores: as before (they may sleep: the robot core keeps its full clock)"
+fi
 if [ -n "$NIC" ]; then
     E=$(ethtool -C "$NIC" rx-usecs 0 2>&1) && echo "$NIC: rx-usecs 0" \
         || echo "$NIC: rx-usecs not settable (${E:-no message}; the driver may not support it: fine)"

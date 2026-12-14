@@ -306,7 +306,7 @@ class AppTests(unittest.TestCase):
         from rcmdraw.robot import rt_setup
         at = self.run_app("Robot")
         names = [n for df in at.dataframe for n in df.value["Item"]]               # needed + optional checks
-        self.assertIn("CPU never sleeps (C-states off)", names)
+        self.assertTrue(any(n.startswith("Robot core") and "never sleeps" in n for n in names), names)
         self.assertIn("Robot core 2 isolated (isolcpus)", names)
         started = []
         with mock.patch.object(rt_setup.RUN, "start", side_effect=lambda p, a: started.append((p, a))):
