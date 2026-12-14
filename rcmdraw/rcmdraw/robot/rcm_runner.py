@@ -78,7 +78,9 @@ class RunLog:
     events: list = field(default_factory=list)           # "t s: what happened" (a stop and why; at rest)
     late: list = field(default_factory=list)             # (t, period ms) of ticks longer than LATE_S
     last: deque = field(default_factory=lambda: deque(maxlen=LAST_TICKS))   # every tick at the end: t, period,
-                                                         #   commanded tip (3), measured tip (3), commanded R (9)
+                                                         #   commanded tip (3), measured tip (3), commanded R (9),
+                                                         #   control_command_success_rate (robot: share of our
+                                                         #   commands that arrived in time, last 100 ms)
 
     def arrays(self) -> dict:
         return {k: np.asarray(list(v)) for k, v in self.__dict__.items()}
@@ -237,7 +239,8 @@ def run_rcm_plan(ctrl_start, plan: RcmPlan, stop_requested, push_n: float | None
         cmd.motion_finished = finish
         if dt > LATE_S and len(log.late) < 1000:
             log.late.append((t, dt * 1000))
-        log.last.append((t, dt, *Tc[:3, 3], *T[:3, 3], *Tc[:3, :3].ravel()))
+        log.last.append((t, dt, *Tc[:3, 3], *T[:3, 3], *Tc[:3, :3].ravel(),
+                         float(getattr(state, "control_command_success_rate", np.nan))))
         ctrl.writeOnce(cmd)
 
         if i % LOG_EVERY == 0:

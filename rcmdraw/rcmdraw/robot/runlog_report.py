@@ -43,12 +43,12 @@ def ticks(d, n: int = 40) -> list[str]:
     cartesian_motion_generator_acceleration_discontinuity). Acceleration of the commanded tip per tick (m/s^2,
     Franka's limit 13) and of its rotation (rad/s^2, limit 25), both as the robot computes it: 1 ms per command."""
     out = []
-    if "late" in d.files:
+    if "late" in d:
         late = np.asarray(d["late"])
         out.append(f"late ticks (> 1.5 ms): {len(late)}" + (
             f", longest {late[:, 1].max():.1f} ms, at " + ", ".join(f"{t:.2f} s ({ms:.1f} ms)" for t, ms in late[-8:])
             if len(late) else ""))
-    if "last" not in d.files or len(d["last"]) < 4:
+    if "last" not in d or len(d["last"]) < 4:
         return out
     L = np.asarray(d["last"], float)
     t, per = L[:, 0], L[:, 1] * 1000
@@ -60,13 +60,18 @@ def ticks(d, n: int = 40) -> list[str]:
         return np.arccos(np.clip((np.trace(A @ B.T) - 1) / 2, -1, 1))
     w = np.array([angle(R[k + 1], R[k]) for k in range(len(R) - 1)]) / 1e-3
     alpha = np.r_[np.nan, np.nan, np.abs(np.diff(w)) / 1e-3]
+    rate = L[:, 17] if L.shape[1] > 17 else np.full(len(L), np.nan)   # older logs: not recorded
     out.append(f"last {len(L)} ticks: period max {per.max():.1f} ms; commanded acceleration max "
-               f"{np.nanmax(acc):.2f} m/s^2 (limit 13), rotation max {np.nanmax(alpha):.1f} rad/s^2 (limit 25)")
-    out.append("     t     period_ms  cmd_speed_mm/s  cmd_acc_m/s2  rot_acc_rad/s2  lag_mm")
+               f"{np.nanmax(acc):.2f} m/s^2 (limit 13), rotation max {np.nanmax(alpha):.1f} rad/s^2 (limit 25)"
+               + (f"; command success rate min {np.nanmin(rate):.3f} (1 = no packet lost)"
+                  if np.isfinite(rate).any() else ""))
+    out.append("     t     period_ms  cmd_speed_mm/s  cmd_acc_m/s2  rot_acc_rad/s2  lag_mm  success")
     v = np.r_[np.nan, np.linalg.norm(np.diff(P, axis=0), axis=1) / 1e-3]
+    k_acc = int(np.nanargmax(acc))
+    out.append(f"largest commanded acceleration at t = {t[k_acc]:.3f} s ({len(L) - 1 - k_acc} ticks before the end)")
     for k in range(max(len(L) - n, 0), len(L)):
         out.append(f"{t[k]:9.3f} {per[k]:9.2f} {v[k] * 1000:14.1f} {acc[k]:13.2f} {alpha[k]:15.1f} "
-                   f"{np.linalg.norm(L[k, 5:8] - P[k]) * 1000:7.2f}")
+                   f"{np.linalg.norm(L[k, 5:8] - P[k]) * 1000:7.2f} {rate[k]:8.3f}")
     return out
 
 
