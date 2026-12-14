@@ -138,6 +138,8 @@ def run_pose_control(ctrl_start, plan, normal, max_force, stop_requested, on_sta
     log = {"t": [], "pos": [], "target": [], "f": []}
     late = late if late is not None else []
     n = np.asarray(normal, float) if normal is not None else None
+    from .rate_limit import CartesianLimiter
+    rate = CartesianLimiter()
     while True:
         state, period = ctrl.readOnce()
         dt = period.to_sec()
@@ -174,6 +176,7 @@ def run_pose_control(ctrl_start, plan, normal, max_force, stop_requested, on_sta
             pos = pos + limiter(pos, f_n, dt)
         T = np.eye(4)
         T[:3, :3], T[:3, 3] = R, pos
+        T = rate.limit(T, state)                            # continuous for the robot after a lost command
         cmd = plf.CartesianPose(to_flat(T))
         cmd.motion_finished = done
         ctrl.writeOnce(cmd)

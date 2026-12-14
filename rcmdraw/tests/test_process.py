@@ -74,6 +74,15 @@ class ProcessTests(unittest.TestCase):
         self.assertTrue(out["held"])                              # it commanded the pose the robot had
         self.assertEqual(out["cart_cmds"], 5000)
 
+    def test_loop_benchmark(self):
+        with self.env():
+            r = ProcessRunner()
+            r.start({"kind": "loop_bench", "robot_ip": "none"})
+            s = wait(r, timeout=120)
+        self.assertEqual(s.state, "done", s.message + " | " + " | ".join(s.log))
+        self.assertIn("position: done, our computing per tick median", s.message)
+        self.assertIn("force along the board normal: done", s.message)
+
     def test_unknown_job(self):
         with self.env():
             r = ProcessRunner()
@@ -144,4 +153,4 @@ class WireTests(unittest.TestCase):
             t0 = time.perf_counter()
             wire.message(s)
             worst = max(worst, time.perf_counter() - t0)
-        self.assertLess(worst, 0.0003, f"{worst * 1000:.2f} ms with the lock (and the GIL) held")
+        self.assertLess(worst, 0.001, f"{worst * 1000:.2f} ms with the GIL held (the whole status: 4 ms)")

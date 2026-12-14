@@ -28,6 +28,7 @@ import numpy as np
 
 from .pose_runner import BASELINE_S, ContactForceLimiter, TimeScaler, as_T, to_flat
 from .rcm import axis_distance
+from .rate_limit import CartesianLimiter
 from .rcm_plans import RcmPlan
 
 LOG_EVERY = 10              # ticks between run-log samples (10 ms)
@@ -78,6 +79,7 @@ class RunLog:
     stroke: list = field(default_factory=list)
     events: list = field(default_factory=list)           # "t s: what happened" (a stop and why; at rest)
     late: list = field(default_factory=list)             # (t, period ms) of ticks longer than LATE_S
+    limited: list = field(default_factory=list)          # t of ticks where the rate limiter changed the command
     last: deque = field(default_factory=lambda: deque(maxlen=LAST_TICKS))   # every tick at the end: t, period,
                                                          #   commanded tip (3), measured tip (3), commanded R (9),
                                                          #   control_command_success_rate (robot: share of our
@@ -97,7 +99,9 @@ class RunLog:
                 f"axial force max {a['axial_n'].max():.1f} N, sideways max {a['lateral_n'].max():.1f} N | RCM feedback "
                 f"shifted the pose up to {a['rcm_corr_mm'].max():.2f} mm" + (
                     f" | {len(self.late)} late ticks (> {LATE_S * 1000:g} ms, longest "
-                    f"{max(ms for _, ms in self.late):.1f} ms, last at {self.late[-1][0]:.2f} s)" if self.late else ""))
+                    f"{max(ms for _, ms in self.late):.1f} ms, last at {self.late[-1][0]:.2f} s)" if self.late else "")
+                + (f" | rate limiter smoothed {len(self.limited)} ticks (first at {self.limited[0]:.2f} s: the robot "
+                   f"had gone on by itself after a lost command)" if self.limited else ""))
 
 
 def run_rcm_plan(ctrl_start, plan: RcmPlan, stop_requested, push_n: float | None, safety: Safety = None,
@@ -137,6 +141,8 @@ def run_rcm_plan(ctrl_start, plan: RcmPlan, stop_requested, push_n: float | None
     corr_ref, corr_v, d_f = np.zeros(3), np.zeros(3), None      # its target (integral), rate, filtered error
     log = runlog if runlog is not None else RunLog()
     t_hold, rest_s = None, 0.0                                  # holding the last pose until the arm is at rest
+    rate = CartesianLimiter()                                   # libfranka's rate limiter (not in pylibfranka's
+                                                                # readOnce / writeOnce path)
     while True:
         state, period = ctrl.readOnce()
         t_read = time.perf_counter()
@@ -238,11 +244,17 @@ def run_rcm_plan(ctrl_start, plan: RcmPlan, stop_requested, push_n: float | None
             if finish:
                 log.events.append(f"{t:.2f} s: at rest after holding {t - t_hold:.2f} s" if rest_s >= REST_S
                                   else f"{t:.2f} s: finished after {HOLD_MAX_S:g} s, arm still moving")
-        cmd = plf.CartesianPose(to_flat(Tc))
+        n_lim = rate.limited
+        Ts = rate.limit(Tc, state)                              # continuous for the robot after a lost command
+        if rate.limited > n_lim and len(log.limited) < 1000:
+            log.limited.append(t)
+        if i == 0:
+            log.events.append(f"rate limiter against {rate.source}")
+        cmd = plf.CartesianPose(to_flat(Ts))
         cmd.motion_finished = finish
         if dt > LATE_S and len(log.late) < 1000:
             log.late.append((t, dt * 1000))
-        log.last.append((t, dt, *Tc[:3, 3], *T[:3, 3], *Tc[:3, :3].ravel(),
+        log.last.append((t, dt, *Ts[:3, 3], *T[:3, 3], *Ts[:3, :3].ravel(),
                          float(getattr(state, "control_command_success_rate", np.nan)),
                          time.perf_counter() - t_read))
         ctrl.writeOnce(cmd)
