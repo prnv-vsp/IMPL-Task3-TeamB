@@ -147,6 +147,22 @@ class AppTests(unittest.TestCase):
         self.assertTrue(any("225.0 mm above the board" in c.value for c in at.caption))
         self.assertTrue(any("450.0 × 300.0 mm" in s.value for s in at.success))
 
+    def test_keep_and_back_give_feedback(self):
+        """A calibration loaded by hand: "Save it on this PC" and "Back to this PC's calibration" say what they did."""
+        from rcmdraw.ui import cal_store
+        self.calibrate()
+        txt = calibration.CONFIG.read_text()
+        for key, words in (("cal_keep_board", "saved on this PC"), ("cal_back_board", "back to this PC's own")):
+            at = AppTest.from_file(APP, default_timeout=60)
+            at.session_state["mode"] = "Calibration"
+            at.session_state["cal_manual"] = {"board": {"name": "other.yaml", "text": txt,
+                                                        "values": cal_store.parse("board", txt)}}
+            at.run()
+            at.button(key=key).click().run()
+            self.assertEqual([e.value for e in at.exception], [])
+            self.assertTrue(any(words in t.value for t in at.toast), (key, [t.value for t in at.toast]))
+            self.assertTrue(any(words in m.value for m in at.success), key)
+
     def test_save_dimensions_goes_to_local_file(self):
         at = self.run_app("Robot")
         ni = {n.label: n for n in at.number_input}
@@ -155,6 +171,7 @@ class AppTests(unittest.TestCase):
         self.button(at, "Save").click().run()
         self.assertEqual([e.value for e in at.exception], [])
         self.assertTrue(any("Dimensions saved" in s.value for s in at.success))
+        self.assertTrue(any("Dimensions saved" in t.value for t in at.toast))        # seen wherever scrolled to
         self.assertEqual(yaml.safe_load(config.SETUP_LOCAL.read_text())["pen"]["shaft_diameter_mm"], 12.0)
         self.assertTrue(any("allows" in c.value for c in at.caption))
         at.session_state["mode"] = "Drawing"
@@ -199,6 +216,9 @@ class AppTests(unittest.TestCase):
         self.assertTrue(any("Circle through 3 points" in s.value for s in at.success))
         self.button(at, "Save the touched plane").click().run()
         self.assertEqual([e.value for e in at.exception], [])
+        self.assertTrue(any("Saved" in s.value and "touched by hand at 4 points" in s.value for s in at.success))
+        self.assertTrue(any("Touched plane saved" in t.value for t in at.toast))
+        self.assertEqual(sum("Touched plane saved" in t.value for t in at.toast), 1)       # once, not twice
         saved = yaml.safe_load(calibration.CONFIG.read_text())
         self.assertIn("touch", saved)
         self.assertAlmostEqual(saved["T_base_drawing"][2][3], 0.012)
@@ -238,6 +258,9 @@ class AppTests(unittest.TestCase):
             self.assertTrue(at.get("vega_lite_chart"))                           # the force plot
             self.button(at, "Save the touched plane").click().run()
             self.assertEqual([e.value for e in at.exception], [])
+            self.assertTrue(any("Saved" in s.value and "touched automatically at 4 points" in s.value
+                                for s in at.success), [s.value for s in at.success])       # stays in the tab
+            self.assertTrue(any("Touched plane saved" in t.value for t in at.toast), [t.value for t in at.toast])
         finally:
             R.name, R._status = old
         saved = yaml.safe_load(calibration.CONFIG.read_text())

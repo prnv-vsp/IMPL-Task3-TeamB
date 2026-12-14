@@ -140,6 +140,15 @@ def ne_to_tip(state, F_T_tip) -> np.ndarray:
     return np.linalg.inv(F_T_NE) @ np.asarray(F_T_tip, float)
 
 
+def timing(runlog) -> str:
+    """One short line: did the PC keep the 1 kHz loop (late ticks = lost packets)?"""
+    late = runlog.late
+    if not late:
+        return "timing: no late ticks (every tick within 1.5 ms)"
+    return (f"TIMING: {len(late)} late ticks, longest {max(ms for _, ms in late):.1f} ms, last at "
+            + ", ".join(f"{t:.2f} s ({ms:.1f} ms)" for t, ms in late[-4:]) + ": the PC was late (lost packets)")
+
+
 def run_draw(job: dict, update, log, stop) -> None:
     """Draw strokes through the hole: insert upright, draw with force control along the pen axis, pull out.
     O_T_EE is set to the pen tip (flange -> tip from the job, whatever end effector Desk has set)."""
@@ -257,9 +266,11 @@ def run_draw(job: dict, update, log, stop) -> None:
                 lambda: robot.start_cartesian_pose_control(mode), plan, stop.is_set, push, safety, on_status,
                 runlog=runlog, force_gain=ADMITTANCE_GAIN if control == "admittance" else None, force_along=along)
         except Exception as exc:                          # a libfranka error (reflex, discontinuity): keep the log
+            log(timing(runlog))
             log(f"run (ended by {type(exc).__name__}): " + runlog.summary())
             save(runlog, f"{type(exc).__name__}: {exc}")
             raise
+        log(timing(runlog))
         log("run: " + runlog.summary())
         if limiter is not None:
             log(f"force control: mean in contact {limiter.wipe_force_mean:.1f} N (set {rs.push_n:g} N), pen pushed "
