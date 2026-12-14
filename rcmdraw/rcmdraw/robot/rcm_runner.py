@@ -20,6 +20,7 @@ for plots, summarised in the log.
 """
 from __future__ import annotations
 
+import time
 from collections import deque
 from dataclasses import dataclass, field
 
@@ -80,7 +81,8 @@ class RunLog:
     last: deque = field(default_factory=lambda: deque(maxlen=LAST_TICKS))   # every tick at the end: t, period,
                                                          #   commanded tip (3), measured tip (3), commanded R (9),
                                                          #   control_command_success_rate (robot: share of our
-                                                         #   commands that arrived in time, last 100 ms)
+                                                         #   commands that arrived in time, last 100 ms),
+                                                         #   our computing time (s, readOnce -> writeOnce)
 
     def arrays(self) -> dict:
         return {k: np.asarray(list(v)) for k, v in self.__dict__.items()}
@@ -137,6 +139,7 @@ def run_rcm_plan(ctrl_start, plan: RcmPlan, stop_requested, push_n: float | None
     t_hold, rest_s = None, 0.0                                  # holding the last pose until the arm is at rest
     while True:
         state, period = ctrl.readOnce()
+        t_read = time.perf_counter()
         dt = period.to_sec()
         t += dt
         T = as_T(state.O_T_EE)
@@ -240,7 +243,8 @@ def run_rcm_plan(ctrl_start, plan: RcmPlan, stop_requested, push_n: float | None
         if dt > LATE_S and len(log.late) < 1000:
             log.late.append((t, dt * 1000))
         log.last.append((t, dt, *Tc[:3, 3], *T[:3, 3], *Tc[:3, :3].ravel(),
-                         float(getattr(state, "control_command_success_rate", np.nan))))
+                         float(getattr(state, "control_command_success_rate", np.nan)),
+                         time.perf_counter() - t_read))
         ctrl.writeOnce(cmd)
 
         if i % LOG_EVERY == 0:
