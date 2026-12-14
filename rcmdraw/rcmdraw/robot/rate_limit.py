@@ -26,7 +26,7 @@ GAIN = 50.0                  # 1/s: an error against the plan decays with 20 ms
 # lost commands turned into 10,000 rad/s^3 at joint 6 (lab, 14 Dec: reflex cartesian_motion_generator_joint_
 # acceleration_discontinuity; the joints allow ~5000). Our plans need at most ~0.8 m/s^2 and ~5 m/s^3.
 TRANS = (1.0, 2.0, 500.0)
-ROT = (1.5, 4.0, 1000.0)
+ROT = (1.0, 2.0, 200.0)       # rotation goes almost 1:1 into joint 7: 1000 rad/s^3 gave ~3900 rad/s^3 there (reflex)
 
 
 def rotvec(R: np.ndarray) -> np.ndarray:
