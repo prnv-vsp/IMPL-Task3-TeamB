@@ -166,9 +166,15 @@ def timing(runlog) -> str:
     from . import system
     cores = os.sched_getaffinity(0) if hasattr(os, "sched_getaffinity") else set()
     cpu = system.cpu_now(next(iter(cores)) if len(cores) == 1 else None)   # throttled by heat / power limit?
-    calc = sorted(row[-1] * 1000 for row in getattr(runlog, "last", []) if row[-1] == row[-1])
-    if calc:                                       # our time from readOnce to writeOnce (budget: ~0.4 ms)
+    rows = list(getattr(runlog, "last", []))
+    calc = sorted(r[18] * 1000 for r in rows if len(r) > 18)
+    if calc:                                       # our time from readOnce to writeOnce (budget: ~0.3 ms)
         cpu += f" | our compute (last {len(calc)} ticks) median {calc[len(calc) // 2]:.2f} ms, max {calc[-1]:.2f} ms"
+    after = sorted(r[20] * 1000 for r in rows if len(r) > 20 and r[20] == r[20])
+    if after:                                      # status / live view / run log after writeOnce
+        waiting = sum(1 for r in rows if len(r) > 19 and r[19] * 1000 < 0.05)
+        cpu += (f", work after writeOnce max {after[-1]:.2f} ms, robot message already waiting in {waiting} "
+                f"ticks (we were late for it)")
     late = runlog.late
     if not late:
         return f"timing: {cpu} | no late ticks (every tick within 1.5 ms)"
