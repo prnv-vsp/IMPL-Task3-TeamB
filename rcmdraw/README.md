@@ -14,6 +14,9 @@ detection, tool station and gripper.
 | `rcmdraw/robot/pose_runner.py`, `pose.py`, `home.py`, `joint_move.py`, `system.py`, `touch.py` | Cartesian pose control with force limiter, home pose, joint moves, real-time setup, touch calibration (`touch.py`: also the 4 corner points and the smooth descents of the automatic board touch, job `touch_board` in `jobs.py`) | EraseBot |
 | `rcmdraw/robot/rcm.py` | RCM geometry: (u, v, lift) -> tool-tip pose through the hole centre; hole clearance; workspace check (drawing circle, hole, flange above the plate) | new |
 | `rcmdraw/robot/rcm_plans.py` | Strokes -> motion plan through the hole: approach, insert upright, strokes, pull out | new |
+| `rcmdraw/robot/rcm_runner.py` | The 1 kHz drawing loop: between readOnce and writeOnce only the rate limiter on a pose computed in advance (position control: all poses computed before the motion); sensing, force control, safety checks, run log and the next pose while waiting for the robot's next message | new |
+| `rcmdraw/robot/rate_limit.py` | Rate limiter against the robot's accepted command (as libfranka's, missing in pylibfranka's readOnce / writeOnce path): a lost command does not become a jump; limits far below the FR3's Cartesian maxima (joint jerk) | new |
+| `rcmdraw/robot/rt_setup.py`, `loop_bench.py`, `runlog_report.py` | Real-time checks of this PC (Robot page); loop benchmark without the robot; the tick report of a run log (what led to a reflex): `.venv/bin/python -m rcmdraw.robot.runlog_report logs/runs/draw-20261214-165251.npz` (one run) | new |
 | `rcmdraw/robot/tcp_pivot.py` | Pen length (flange -> tip) by pivoting the tip about a fixed point, as on a UR ("4-point TCP"): hand-guide, record 4+ tilted poses, least squares. Read only: `.venv/bin/python -m rcmdraw.robot.tcp_pivot 172.16.0.2` (`--selftest`, `--save-setup`) | new |
 | `rcmdraw/robot/tip_circle.py` | Circle through 3+ points touched with the pen tip (tip = R t + p with the calibrated pen): centre, radius, normal in 3D, e.g. the hole edge. Read only: `.venv/bin/python -m rcmdraw.robot.tip_circle 172.16.0.2` (`--save-hole --depth-mm 5 --board-normal` writes `hole_calibration.local.yaml`; `--selftest`) | new |
 | `rcmdraw/robot/touch_cal.py` | Board plane and hole from points touched with the pen tip (Calibration page): plane through 3+ board points replaces the camera's height and tilt (kept as the board file's `touch` section), circle through 3+ points on the hole edge moved down to the narrowest section | new |
@@ -64,7 +67,7 @@ python3 -m venv .venv && .venv/bin/pip install -r requirements.txt     # once
 
 | Mode | What |
 |---|---|
-| Robot | Connection and live pose; home pose: Go to home (refused while the pen is in the hole), Pull out of the hole (after a stop or a reflex: slowly up along the pen until the tip is 30 mm above the plate), Stop, take the current pose or type it; real-time setup of this PC: what is applied (kernel, limits, governor, isolated robot core, its interrupts, reboot pending) and a setup script run as root (pkexec password dialog; `rcmdraw/*.sh` or any path); dimensions (circle, hole, shaft, pen length); camera (Auto: D435, else simulated; D435 only; simulated) |
+| Robot | Connection and live pose; home pose: Go to home (refused while the pen is in the hole), Pull out of the hole (after a stop or a reflex: slowly up along the pen until the tip is 30 mm above the plate), Stop, take the current pose or type it; real-time setup of this PC: Tune this PC (this session) / Undo the tuning (`tune_realtime.sh`), what is applied (kernel, limits, governor, robot core free and awake, its interrupts, network card, reboot pending), Communication test (5 s, the robot holds still: are packets lost without our computing?), Loop benchmark (the drawing loop on a simulated arm: our computing time per tick on this PC), and any setup script run as root (pkexec password dialog; `rcmdraw/*.sh` or any path); dimensions (circle, hole, shaft, pen length); camera (Auto: D435, else simulated; D435 only; simulated) |
 | Calibration | Live camera with the detected markers; hand-eye calibration with the ChArUco board (board sizes in the expander; guide the arm to 15+ views, Add view, Solve, Save); TCP (pen length): tip on one fixed point, hand-guide 4+ tilted poses, Record pose, Save (Yash's pivot method, reads only); board calibration (camera or YAML), its plane corrected by touching: automatically (the robot touches 4 points a set distance (60 mm) diagonally from the markers' inner corners, position control, the same stop force at every point; hole plate off) or by hand-guiding the pen tip to 3+ points; hole calibration (YAML, or by touching 3+ points on its edge) |
 | Drawing | Pick or upload an SVG, size (default 150 mm circle, max 200 mm) and shift, motion settings, board preview (EraseBot look: grid, markers, area outside the drawing circle shaded, moves dashed), check against the limits, Simulate (the drawing job on the MuJoCo sim, viewer + live board view; without mujoco: playback on the board view), Stop, Draw on the robot (or in the MuJoCo sim) with live RCM error and forces, dry run (gap), position control (default: depth, depth tilt), position + force only while drawing (admittance along the pen or along the board normal) or impedance + force, plot of the planned path (from the robot's pose now) |
 
@@ -98,9 +101,10 @@ hole stand. A viewer opens while a job runs (in real time). Board, hole and pen 
 (`simulation/calib`). Simulate always starts upright above the hole; with the robot IP `sim` the arm's pose is kept
 between jobs (`simulation/.sim_state.json`).
 
-The drawing job inserts the pen upright through the hole, draws with the force along the pen axis (default 1 N, set in Drawing → Motion; safety stop 3 N above it, at least 4 N), pulls it
-out, and stops smoothly when the pen axis is more than 2 mm from the hole centre or a force in the board plane goes
-above 6 N (the tube against the hole edge). Each run is saved to `logs/runs/draw-*.npz` (measured and commanded tip,
+The drawing job inserts the pen upright through the hole, draws (default: position control, the pen a set depth into
+the board; with admittance or impedance the force along the pen or the board normal is held, default 1 N, set in
+Drawing → Motion; safety stop 3 N above it, at least 4 N), pulls it out, and stops smoothly when the pen axis is more
+than 2 mm from the hole centre or a force in the board plane goes above 6 N (the tube against the hole edge). Each run is saved to `logs/runs/draw-*.npz` (measured and commanded tip,
 RCM error, forces) for plots.
 
 In the sim a 120 mm drawing runs through; from ~135 mm on the Ø19 tube touches the hole edge (0.17 mm room at
@@ -119,10 +123,25 @@ Everything the app prints or logs is shown in the **Log** panel at the bottom of
 The panel filters by level and text, follows live, and downloads the log as a file. It opens by itself when a new
 error comes in, and a red chip at the top counts the errors. The terminal shows the same messages as before.
 
+## Robot errors
+
+- **After a stop or a reflex with the pen in the hole**: Robot page → *Pull out of the hole* (slowly up along the
+  pen), then *Go to home*. Go to home refuses while the pen is in the hole: a joint move would drag the tube through
+  the plate. Without a calibrated pen length this is not checked.
+- **Reflex while drawing** (`cartesian_motion_generator_*_discontinuity`, `communication_constraints_violation`): the
+  Robot log shows the timing line (CPU clock of the robot core, our computing time per tick, ticks where the robot's
+  message was already waiting) and the last ticks: our command, what the robot made of it (its acceleration, its
+  joint acceleration steps), the command success rate, and for slow ticks which part of our work took the time. The
+  same from the saved run: `runlog_report` above. Before drawing: *Tune this PC* (after every reboot), the checks
+  table green.
+- Environment variables of the robot process: `RCMDRAW_CPU` (its core, default 2), `RCMDRAW_MLOCK=1` (lock its memory;
+  off by default: on the lab PC it made the loop slower).
+
 ## Tests
 
 ```bash
-python -m unittest discover -s tests
+python -m unittest discover -s tests          # several minutes: the drawing tests run whole plans at 1 kHz
+python -m unittest tests.test_rcm_runner      # one file
 ```
 
 Needs `requirements.txt`; `requirements-robot.txt` for camera, simulation and robot.
