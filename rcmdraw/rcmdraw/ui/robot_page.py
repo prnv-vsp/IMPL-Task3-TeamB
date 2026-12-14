@@ -176,6 +176,15 @@ def _tune(undo: bool = False) -> None:
         state.flash("error", str(exc))
 
 
+def _comm_test() -> None:
+    ss = st.session_state
+    try:
+        state.ROBOT.start({"kind": "comm_test", "robot_ip": str(ss.robot_ip).strip()}, name="Communication test")
+        state.log("Communication test")
+    except Exception as exc:
+        state.flash("error", f"Could not start: {exc}", exc)
+
+
 def _realtime() -> None:
     ss = st.session_state
     st.subheader("Real-time setup of this PC")
@@ -195,6 +204,11 @@ def _realtime() -> None:
     c[1].button("Undo the tuning", on_click=_tune, kwargs={"undo": True}, width="stretch", disabled=busy,
                 help="tune_realtime.sh --undo: the governor, sleep states and network card as before the first "
                      "tuning of this boot. The app's limits stay until it is restarted.")
+    st.button("Communication test (5 s, the robot holds still)", on_click=_comm_test, width="stretch",
+              disabled=busy or sim,
+              help="The same session as drawing, but the loop only sends back the pose the robot has: the robot "
+                   "does not move. Success rate low here: the PC or the network; fine here but not while drawing: "
+                   "the drawing loop's own work. The result shows under Home pose (robot log).")
     with st.expander("All needed settings applied" if not bad else f"{len(bad)} needed settings not applied",
                      expanded=bool(bad)):
         def rows(opt):

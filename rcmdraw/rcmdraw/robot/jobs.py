@@ -414,7 +414,64 @@ def run_touch_board(job: dict, update, log, stop) -> None:
     return robot if reason == "done" else None        # all points done, the pen back up: may go home
 
 
-JOBS = {"home": run_home, "draw": run_draw, "touch_board": run_touch_board}
+# ---------------------------------------------------------------- communication test
+COMM_TEST_S = 5.0
+
+
+def run_comm_test(job: dict, update, log, stop) -> None:
+    """The robot holds still for COMM_TEST_S (the same session as drawing: Cartesian pose, joint impedance), the
+    loop only sends back the held pose: is the PC / network fast enough by itself? (pylibfranka-fix-guide, 7.)
+    success rate low with almost no computing: PC or network; fine: the drawing loop's own work is the problem."""
+    import time as _time
+
+    import pylibfranka as plf
+    update(message="connecting to the robot (FCI)")
+    robot = connect(job["robot_ip"], log)
+    robot.set_joint_impedance(JOINT_IMPEDANCE)
+    update(message="communication test: the robot holds still")
+    ctrl = robot.start_cartesian_pose_control(plf.ControllerMode.JointImpedance)
+    state, period = ctrl.readOnce()
+    hold = list(state.O_T_EE_c)                         # the pose the robot has now: commanding it = no motion
+    n = int(COMM_TEST_S * 1000)
+    calc, rate, lost = [], [], 0
+    t, tick, finished = 0.0, 0, False
+    while True:
+        if tick:
+            state, period = ctrl.readOnce()
+        t0 = _time.perf_counter()
+        dt = period.to_sec()
+        t += dt
+        lost += max(int(round(dt * 1000)) - 1, 0)       # robot messages we never saw
+        tick += 1
+        r = float(getattr(state, "control_command_success_rate", float("nan")))
+        finished = tick >= n or stop.is_set()
+        cmd = plf.CartesianPose(hold)
+        cmd.motion_finished = finished
+        calc.append(_time.perf_counter() - t0)
+        if tick > 100:                                  # the rate covers the last 100 commands
+            rate.append(r)
+        ctrl.writeOnce(cmd)
+        if tick % 100 == 0:
+            update(progress=min(tick / n, 1.0), message=f"communication test: {t:.1f} s, success rate now {r:.2f}")
+        if finished:
+            break
+    calc_ms = np.asarray(calc) * 1000
+    rates = np.asarray(rate) if rate else np.asarray([np.nan])
+    worst = float(np.nanmin(rates))
+    from . import system
+    cores = os.sched_getaffinity(0) if hasattr(os, "sched_getaffinity") else set()
+    verdict = ("fine: the PC and network keep up; if drawing loses packets, it is the drawing loop's own work"
+               if worst >= 0.95 else
+               "packets lost although the loop does almost nothing: the PC or the network (Robot page: Tune this "
+               "PC; cable; Desk system image)")
+    msg = (f"communication test {t:.1f} s: success rate min {worst:.2f}, mean {np.nanmean(rates):.3f} | "
+           f"robot messages missed {lost} | our computing per tick mean {calc_ms.mean():.3f} ms, max "
+           f"{calc_ms.max():.3f} ms | {system.cpu_now(next(iter(cores)) if len(cores) == 1 else None)} -> {verdict}")
+    log(msg)
+    update(state="done" if not stop.is_set() else "stopped", progress=1.0, message=msg)
+
+
+JOBS = {"home": run_home, "draw": run_draw, "touch_board": run_touch_board, "comm_test": run_comm_test}
 HOME_AFTER = ("draw", "touch_board")   # these go home afterwards when their plan finished (not after a stop or a
                                        # reflex: the pen may still be in the hole or on the board)
 
