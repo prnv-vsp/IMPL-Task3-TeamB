@@ -20,12 +20,13 @@ import math
 import numpy as np
 
 DT = 0.001
-MARGIN = 0.8
 GAIN = 50.0                  # 1/s: an error against the plan decays with 20 ms
-# FR3 Cartesian limits (Franka documentation): translation 3 m/s, 9 m/s^2, 4500 m/s^3; rotation 2.5 rad/s,
-# 17 rad/s^2, 8500 rad/s^3
-TRANS = (3.0 * MARGIN, 9.0 * MARGIN, 4500.0 * MARGIN)
-ROT = (2.5 * MARGIN, 17.0 * MARGIN, 8500.0 * MARGIN)
+# Limits: (velocity, acceleration, jerk), translation m/s..., rotation rad/s... Far below the FR3's Cartesian
+# limits (3 m/s, 9 m/s^2, 4500 m/s^3; 2.5 rad/s, 17 rad/s^2, 8500 rad/s^3): at 80 % of those, a catch-up after
+# lost commands turned into 10,000 rad/s^3 at joint 6 (lab, 14 Dec: reflex cartesian_motion_generator_joint_
+# acceleration_discontinuity; the joints allow ~5000). Our plans need at most ~0.8 m/s^2 and ~5 m/s^3.
+TRANS = (1.0, 2.0, 500.0)
+ROT = (1.5, 4.0, 1000.0)
 
 
 def rotvec(R: np.ndarray) -> np.ndarray:
