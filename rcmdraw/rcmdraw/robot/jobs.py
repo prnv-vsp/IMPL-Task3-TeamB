@@ -268,6 +268,11 @@ def run_draw(job: dict, update, log, stop) -> None:
         except Exception as exc:                          # a libfranka error (reflex, discontinuity): keep the log
             log(timing(runlog))
             log(f"run (ended by {type(exc).__name__}): " + runlog.summary())
+            try:                                          # what we commanded in the last ticks: our jump or not?
+                from .runlog_report import ticks
+                log("last ticks:\n" + "\n".join(ticks(runlog.arrays(), n=12)))
+            except Exception as e:                        # noqa: BLE001
+                log(f"last ticks: not available ({e})")
             save(runlog, f"{type(exc).__name__}: {exc}")
             raise
         log(timing(runlog))

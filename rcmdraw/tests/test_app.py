@@ -42,9 +42,12 @@ class AppTests(unittest.TestCase):
         calibration.CONFIG.write_text(yaml.safe_dump(BOARD))
         config.HOLE.write_text(yaml.safe_dump(HOLE))
 
-    def run_app(self, mode="Drawing"):
+    def run_app(self, mode="Drawing", svg="impl.svg"):
+        """svg: the drawing to start with (the tests' numbers are for impl.svg; None: the app's default)."""
         at = AppTest.from_file(APP, default_timeout=60)
         at.session_state["mode"] = mode
+        if svg:
+            at.session_state["svg_choice"] = svg
         at.run()
         self.assertEqual([e.value for e in at.exception], [])
         return at
@@ -54,6 +57,11 @@ class AppTests(unittest.TestCase):
 
     def button(self, at, label):
         return at.button[[b.label for b in at.button].index(label)]
+
+    def test_the_circle_is_the_default_drawing(self):
+        at = self.run_app(svg=None)
+        self.assertEqual(at.session_state["svg_choice"], "circle-100mm.svg")
+        self.assertEqual(self.metrics(at)["Strokes"], "1")
 
     def test_demo_setup_plans_impl(self):
         at = self.run_app()

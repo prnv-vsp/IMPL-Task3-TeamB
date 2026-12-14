@@ -28,7 +28,8 @@ DRY_HOVER = 0.020           # m: dry run default, everything this much more retr
 def defaults() -> None:
     ss = st.session_state
     names = [f.name for f in config.svg_files()]
-    ss.setdefault("svg_choice", "impl.svg" if "impl.svg" in names else (names[0] if names else UPLOAD))
+    default = next((n for n in ("circle-100mm.svg", "impl.svg") if n in names), names[0] if names else UPLOAD)
+    ss.setdefault("svg_choice", default)             # the circle: the simplest test of the whole chain
     ss.setdefault("diameter_mm", float(ss.setup["draw_circle"]["default_mm"]))
     ss.setdefault("dx_mm", 0.0)
     ss.setdefault("dy_mm", 0.0)
