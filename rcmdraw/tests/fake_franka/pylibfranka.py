@@ -3,6 +3,8 @@ no real time. FAKE_FRANKA_Q0 (comma-separated radians) sets the start joints; FA
 that gets the last commanded joints and the number of ticks."""
 import json
 import os
+import threading
+import time
 from enum import Enum
 
 import numpy as np
@@ -58,6 +60,10 @@ class _Control:
 
     def readOnce(self):
         self.ticks += 1
+        if os.environ.get("FAKE_FRANKA_REALTIME"):                 # 1 ms per tick, as the robot
+            time.sleep(0.001)
+        if self.ticks == 100:
+            self.threads = threading.active_count()               # Python threads while the session runs
         return RobotState(self.robot.q), Duration(0.001)
 
     def writeOnce(self, cmd):
@@ -66,7 +72,7 @@ class _Control:
             log = os.environ.get("FAKE_FRANKA_LOG")
             if log:
                 with open(log, "w") as f:
-                    json.dump({"q": self.robot.q, "ticks": self.ticks}, f)
+                    json.dump({"q": self.robot.q, "ticks": self.ticks, "threads": getattr(self, "threads", None)}, f)
 
 
 class Robot:
