@@ -75,6 +75,7 @@ class RunStatus:
     trace: list[list[tuple[float, float]]] = field(default_factory=list)   # what the pen drew: board mm, per stroke
     force_target: float | None = None
     force_stop: float | None = None
+    touch: dict | None = None               # touch_board job: names, contacts (base m or None), heights_mm, forces_max
 
     @property
     def running(self) -> bool:

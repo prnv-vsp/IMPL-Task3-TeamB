@@ -627,14 +627,16 @@ def _board_touch() -> None:
     st.divider()
     st.markdown("**Correct the plane by touching it with the pen**")
     st.caption("The camera finds the markers well in the plane but gets the board's height and tilt wrong by mm and "
-               "degrees. Guide the arm by hand, put the pen tip on the board at "
-               f"{touch_cal.MIN_PLANE_POINTS}+ points spread over the drawing area (4-5 points ~100 mm apart around "
-               "the point below the hole), Record point at each. The plane through them replaces the camera's; the "
-               "markers' positions in the plane stay. Kept over a new camera calibration. Only reads the robot "
-               "pose. Valid for this pen length.")
+               "degrees. The plane through points the pen tip touched replaces the camera's; the markers' positions "
+               "in the plane stay. Kept over a new camera calibration. Valid for this pen length.")
     if ss.board is None or _board_text() is None:
         st.caption("Needs a board calibration (with the camera, or loaded) first.")
         return
+    _board_touch_auto()
+    st.markdown("*By hand*")
+    st.caption("Guide the arm by hand, put the pen tip on the board at "
+               f"{touch_cal.MIN_PLANE_POINTS}+ points spread over the drawing area (4-5 points ~100 mm apart around "
+               "the point below the hole), Record point at each. Only reads the robot pose.")
     P = _touch_points("board")
     if P is None or len(P) < touch_cal.MIN_PLANE_POINTS:
         if P is not None and len(P):
@@ -653,6 +655,120 @@ def _board_touch() -> None:
     st.button("Save the touched plane", key="touch_board_save", on_click=_board_touch_save, type="primary",
               help="Writes this PC's board calibration (config/board_calibration.local.yaml, the old one kept as "
                    ".bak); the drawing uses it at once.")
+
+
+TOUCH_JOB = "Touch the board"
+
+
+def _camera_board_frame():
+    """The board frame from the camera calibration (4x4): the rough positions for touching automatically."""
+    import yaml
+    d = yaml.safe_load(_board_text())
+    return np.asarray(d.get("T_base_drawing_camera") or d["T_base_drawing"], float)
+
+
+def _touch_auto_start() -> None:
+    from ..robot.jobs import touch_board_job
+    ss = st.session_state
+    try:
+        t = _pen_t()
+        job = touch_board_job(_camera_board_frame(), ss.board.width_mm, ss.board.height_mm, ss.touch_inset_mm,
+                              float(t[2]), (float(t[0]), float(t[1])), f_stop=ss.touch_f_stop,
+                              marker_mm=ss.marker_mm)
+        job["robot_ip"] = ss.robot_ip
+        state.ROBOT.start(job, name=TOUCH_JOB)
+        ss.touch_plate_off = False                   # confirm again for the next run
+    except Exception as exc:
+        state.flash("error", f"Could not start touching: {exc}", exc)
+
+
+def _board_touch_auto() -> None:
+    from ..robot.touch import corner_targets
+    ss = st.session_state
+    st.markdown("*Automatically: the 4 corners*")
+    st.caption("The robot moves the pen above 4 points near the markers (from the camera calibration), turns it to "
+               "point into the board, lowers it slowly (2 mm/s, position control) and stops at the same force at "
+               "every point; the contact is where the force starts to rise. The arm moves freely 50 mm above the "
+               "board: the hole plate must be off. Start with the pen tip at least 50 mm above the board (e.g. Go "
+               "to home).")
+    c = st.columns(2)
+    c[0].number_input("From the markers' inner corners, diagonally (mm)", 0.0, 200.0, key="touch_inset_mm",
+                      step=5.0, help="Each point this far from the inner corner of a marker (its corner towards the "
+                                     "middle of the board; marker size as set above) along the diagonal towards the "
+                                     "middle.")
+    c[1].number_input("Stop force (N)", 1.0, 8.0, key="touch_f_stop", step=0.5,
+                      help="Every descent stops this far above the force in the air, so all points are measured "
+                           "alike. The contact itself is extrapolated back to 0 N.")
+    try:
+        pts = corner_targets(ss.board, ss.touch_inset_mm, ss.marker_mm)
+        st.caption("Points (board mm): " + ", ".join(f"{n} ({x:.0f}, {y:.0f})" for n, (x, y) in pts))
+    except ValueError as exc:
+        st.warning(str(exc))
+        pts = None
+    st.checkbox("The hole plate is off: the arm may move freely above the board", key="touch_plate_off")
+    sim = config.is_sim(ss.robot_ip)
+    why = ("Not on the MuJoCo sim (its hole plate is in place)." if sim
+           else "Connect the robot first (Robot mode)." if MONITOR.raw is None
+           else "Needs the pen length: do the TCP calibration first." if _pen_t() is None
+           else None)
+    if why:
+        st.caption(why)
+    running = state.ROBOT.status().running
+    st.button("Touch the 4 corners", key="touch_auto_go", on_click=_touch_auto_start, type="primary",
+              disabled=bool(why) or pts is None or not ss.touch_plate_off or running,
+              help="Starts the robot. Stop: the button below while it runs.")
+    _touch_auto_status()
+
+
+@st.fragment(run_every=0.5)
+def _touch_auto_status() -> None:
+    ss = st.session_state
+    if state.ROBOT.name != TOUCH_JOB:
+        return
+    s = state.ROBOT.status()
+    if s.running:
+        st.progress(min(max(s.progress, 0.0), 1.0), text=s.message or "touching")
+        st.button("Stop", key="touch_auto_stop", on_click=state.ROBOT.stop, type="primary")
+        return
+    if s.state in ("idle", "running"):
+        return
+    touch = s.touch
+    (st.success if s.state == "done" else st.error)(f"Touching: {s.message}")
+    if not touch:
+        return
+    rows = [{"point": n, "contact vs the camera's plane (mm)": None if h is None else round(h, 2),
+             "force up to (N)": round(f, 1)}
+            for n, h, f in zip(touch["names"], touch["heights_mm"], touch["forces_max"])]
+    st.dataframe(rows, hide_index=True)
+    P = np.array([c for c in touch["contacts"] if c is not None], float)
+    if len(P) < touch_cal.MIN_PLANE_POINTS:
+        return
+    f = touch_cal.fit_plane(P)
+    cam = _camera_board_frame()[:3, 2]
+    ang = np.degrees(np.arccos(np.clip(abs(cam @ f["n"]), -1, 1)))
+    st.info(f"Plane through {len(P)} contacts: {ang:.2f}° against the camera's plane, contacts off the plane ≤ "
+            f"{np.abs(f['residuals']).max() * 1000:.2f} mm.")
+    for w in touch_cal.plane_warnings(f, P):
+        st.warning(w)
+    st.button("Save the touched plane", key="touch_auto_save", on_click=_touch_auto_save, args=(P, touch),
+              type="primary", help="Writes this PC's board calibration (the old one kept as .bak); the drawing uses "
+                                   "it at once.")
+
+
+def _touch_auto_save(P, touch) -> None:
+    import yaml
+    try:
+        t = _pen_t()
+        new = touch_cal.board_with_touched_plane(
+            yaml.safe_load(_board_text()), P, t,
+            method=f"pen tip touched automatically at {len(P)} points {touch['inset_mm']:g} mm from the markers' "
+                   "inner corners "
+                   f"(position control, stop at {touch['f_stop']:g} N, contact = start of the force rise)")
+        cal_store.save_on_pc("board", yaml.safe_dump(new, sort_keys=False))
+        state.flash("success", f"Touched plane saved ({len(P)} points, {new['touch']['angle_to_camera_plane_deg']:.2f}° "
+                               "against the camera's plane). The drawing uses it now.")
+    except Exception as exc:
+        state.flash("error", f"Could not save the touched plane: {exc}", exc)
 
 
 def _board_touch_save() -> None:

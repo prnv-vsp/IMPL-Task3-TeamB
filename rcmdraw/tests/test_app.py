@@ -200,6 +200,40 @@ class AppTests(unittest.TestCase):
         self.assertTrue(np.allclose(hole["centre_base_m"], [0.5, 0.0, 0.235]))   # 5 mm below the touched edge
         self.assertTrue(list(self.tmp.glob("hole_calibration.before_*.local.yaml")))
 
+    def test_touch_the_corners_automatically(self):
+        """Calibration: the automatic touch needs the robot and the plate off; its result (from the robot process)
+        fits a plane that is saved like the hand-touched one."""
+        from rcmdraw.contracts import RunStatus
+        from rcmdraw.ui import state as ui_state
+        self.calibrate()
+        config.SETUP_LOCAL.write_text(yaml.safe_dump({"pen": {"length_mm": 300.0, "tip_offset_mm": [0.0, 0.0]}}))
+        at = AppTest.from_file(APP, default_timeout=60)
+        at.session_state["mode"] = "Calibration"
+        at.run()
+        self.assertEqual([e.value for e in at.exception], [])
+        self.assertTrue(self.button(at, "Touch the 4 corners").disabled)          # no robot, plate not confirmed
+        self.assertTrue(any("Points (board mm): marker 0 (" in c.value for c in at.caption))
+        at.number_input(key="touch_inset_mm").set_value(50.0).run()
+        self.assertEqual([e.value for e in at.exception], [])
+        pts = [(0.45, -0.05, 0.012), (0.55, -0.05, 0.012), (0.55, 0.05, 0.012), (0.45, 0.05, 0.012)]
+        R = ui_state.ROBOT
+        old = R.name, R._status
+        R.name = "Touch the board"
+        R._status = RunStatus(state="done", message="4 points touched", touch={
+            "names": [f"marker {i}" for i in range(4)], "contacts": [list(x) for x in pts],
+            "heights_mm": [2.0] * 4, "forces_max": [3.2] * 4, "inset_mm": 50.0, "f_stop": 3.0, "reason": "done"})
+        try:
+            at.run()
+            self.assertEqual([e.value for e in at.exception], [])
+            self.assertTrue(any("Plane through 4 contacts" in i.value for i in at.info))
+            self.button(at, "Save the touched plane").click().run()
+            self.assertEqual([e.value for e in at.exception], [])
+        finally:
+            R.name, R._status = old
+        saved = yaml.safe_load(calibration.CONFIG.read_text())
+        self.assertAlmostEqual(saved["T_base_drawing"][2][3], 0.012)
+        self.assertIn("automatically at 4 points 50 mm from the markers' inner corners", saved["touch"]["method"])
+
     def test_calibration_mode_without_robot_or_camera(self):
         at = self.run_app("Calibration")
         self.assertTrue(any("No camera" in i.value for i in at.info))
