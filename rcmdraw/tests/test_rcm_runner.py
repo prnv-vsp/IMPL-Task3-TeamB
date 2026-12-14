@@ -291,7 +291,7 @@ class ControlModeTests(unittest.TestCase):
     """run_draw: control "position" = the robot's joint impedance controller, no force control along the pen;
     "impedance" = Cartesian impedance with force control. Position is the default (UI, draw_cli, draw_job)."""
 
-    def _run(self, control, rs=None):
+    def _run(self, control, rs=None, board_mm=None):
         import threading
         import pylibfranka as plf
         from rcmdraw.robot import jobs
@@ -299,6 +299,11 @@ class ControlModeTests(unittest.TestCase):
         job = draw_job(board, hole, [Stroke(points=[(140, 150), (160, 150)])], rs, 0.33, control=control)
         job["robot_ip"] = "fake"
         robot, statuses, logs = FakeRobot(T0), [], []
+        if board_mm is not None:                       # the real board this far above the calibrated plane
+            off = board_mm / 1000
+            robot.arm.extra = lambda t, T: np.array([0.0, 0.0, 5000.0 * max(0.0, off - T[2, 3])
+                                                     - K_BOARD * max(0.0, -T[2, 3])])
+        self.statuses = statuses
         old = jobs.connect
         jobs.connect = lambda ip, log: robot
         try:
@@ -307,6 +312,18 @@ class ControlModeTests(unittest.TestCase):
             jobs.connect = old
         final = [s for s in statuses if "state" in s][-1]
         return robot, final, logs, plf
+
+    def test_live_view_shows_the_pen_down_with_force_control_on_a_higher_board(self):
+        """Admittance on a board 1.5 mm above the calibration: the pen draws there (pressing ~1 N), the live view must
+        show it down (red dot, drawn line), not "1 mm above the plane: up"."""
+        from rcmdraw.robot.jobs import ADMITTANCE_DEPTH
+        robot, final, logs, plf = self._run("admittance", RcmSettings(speed=0.03, depth=ADMITTANCE_DEPTH), board_mm=1.5)
+        self.assertEqual(final["state"], "done", final)
+        live = [s for s in self.statuses if "tool_down" in s]
+        self.assertTrue(any(s["tool_down"] for s in live))
+        trace = [s["trace"] for s in self.statuses if "trace" in s][-1]
+        drawn = max((len(seg) for seg in trace), default=0)
+        self.assertGreater(drawn, 20)                  # the 20 mm line, every 0.5 mm
 
     def test_position_control(self):
         robot, final, logs, plf = self._run("position", RcmSettings(speed=0.03, depth=0.0))
