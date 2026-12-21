@@ -13,6 +13,24 @@ pip install -r requirements.txt
 python test_model.py        # headless check -> ALL PASSED
 python view.py              # viewer, pen through the hole (keys below)
 python view.py --max-circle # shared robot plan for the largest safe circle; press SPACE to run it
+python view.py --max-circle --physics # MuJoCo dynamics dry run (5 mm above the board)
+python view.py --max-circle --physics --contact # include simulated pen-board contact
+python view.py --max-circle --physics --draw-scale 2 # only draw the circle at 2x
+python view.py --max-circle --physics --free-space --draw-scale 2 # fixed-orientation circle in free space
+python view.py --max-circle --physics --rcm-only --draw-scale 2 # RCM controller on, environment hidden
+python view.py --max-circle --physics --rcm-only --draw-scale 5 # live tracking and RCM error markers
+python view.py --max-circle --physics --rcm-only --draw-scale 5 --pause-at 3.288 # freeze at measured 5x error peak
+python view.py --max-circle --physics --circle-only --draw-scale 5.6666667 # board and hole plate visible, circle only
+python view.py --max-circle --physics --hole-scale 2 # only speed up hole passage
+python view.py --max-circle --physics --move-scale 2 # only speed up insertion/lifting/travel
+python physics_check.py             # one full-circle dry-run at 1x
+python physics_check.py --draw-scale 2 # speed up circle drawing only
+python physics_check.py --free-space --draw-scale 2 # fixed-orientation circle; no board, plate or RCM control
+python physics_check.py --rcm-only --draw-scale 2 # direct RCM circle only; no insertion/travel or plate geometry
+python physics_check.py --draw-scale 2 --move-scale 2 --hole-scale 2 # speed up every phase
+python physics_check.py --sweep      # full-circle runs at 1x, 1.5x, 2x, 3x, and 5x
+python physics_check.py --sweep 0.5 1 2 3 # choose speed scales
+python physics_check.py --contact --sweep 0.5 1 # include simulated board contact
 python view.py --tip-from-flange 0.34   # other pen length: flange face -> tip (m)
 python view.py --no-hole    # without the plate: ENTER puts the pen tip on the board <-> 6 cm above it
 ```
@@ -22,6 +40,50 @@ through the point below the hole and 8 points on the default 150 mm drawing circ
 **SPACE** starts or pauses the shared robot RCM plan for a complete maximum-safe circle. The same `Stroke`
 generator and `RcmPlan` are used by the robot application; the viewer executes that plan kinematically with IK.
 The terminal prints the circle diameter and, for manual poses, the tilt, axis distance and plate clearance.
+With `--max-circle --physics`, an inertia-aware operational-space controller tracks the plan using
+gravity-compensated joint torques, task-space acceleration feedforward, and the FR3 torque-rate limit. Its RCM
+feedback uses the derivative of the complete axis-to-hole error, including both tool translation and rotation; the
+default run is retracted 5 mm from the board at 1x planned speed.
+`--hole-scale`, `--move-scale` and `--draw-scale` independently set the speed through the hole, during insertion/
+lifting/travel, and while drawing the circle. `--speed-scale` multiplies all three. Speed scales can be swept up to 10x. **SPACE** starts the run.
+In physics mode, live markers show the cyan target tip, yellow actual tip, and a light-gray tip-tracking error line.
+For RCM plans, a green marker shows the calibrated hole centre, a blue segment extends the actual pen axis to its
+closest point to that centre, and the magenta segment shows the RCM miss distance. The upper-left overlay reports
+current and maximum tip tracking error and RCM axis miss in millimetres; the maxima can occur at different times.
+The hole rim itself is rendered gray, not red. Red markers and normal-direction lines appear only at detected
+hole-plate contacts; the overlay names the contact
+geometries and changes its heading to `COLLISION WARNING`. No red contact marker is shown when there is no contact.
+Connector widths are in screen pixels so sub-millimetre RCM misses remain visible. These are visual diagnostics
+only and do not affect the model or controller.
+`--pause-at SECONDS` freezes physics-mode playback at the requested plan time while preserving the target pose,
+so a measured peak-error frame can be inspected without manually timing the pause.
+Contacts are recorded but do not stop the dynamics, so the run can finish and provide diagnostics. At completion the
+terminal reports drawing speed, tracking error, RCM-axis error, minimum estimated plate clearance, torque use and
+contact statistics, including the first requested joint-torque saturation and torque-rate limiting phases.
+`physics_check.py` exits with an error if the trajectory contacts the plate or falls below the configured minimum
+clearance; a completed trajectory is not necessarily a safe one. Free-space and RCM-only results do not validate
+plate clearance.
+Use `--free-space` to omit the board, table, and hole-plate visuals and collision geometry for controller-speed tests.
+It follows a planar circle at fixed pen orientation and disables RCM feedback; no obstacle-clearance or collision
+conclusion is made in this mode.
+Use `--rcm-only` to test only the tilted RCM circle: it omits approach/insertion/travel as well as board and
+hole-plate collision geometry. In viewer physics mode this uses the same direct `RcmCirclePlan` as
+`physics_check.py --rcm-only`, so playback starts from the same initial pose and does not include approach or
+withdrawal. This isolates constrained circle tracking from physical clearance/collision and disables adaptive
+trajectory slowdown; position error, RCM error and torque use are reported, not used as speed acceptance
+thresholds in this mode.
+Use `physics_check.py --circle-only` to run the same direct RCM circle with the board and hole plate collision
+geometry enabled. It stays 5 mm above the board, records contacts and estimated plate clearance, and disables
+adaptive trajectory slowdown so it can be compared at the requested drawing speed.
+The viewer's `--circle-only` mode uses the same direct RCM circle, keeps the board and hole plate visible and
+collidable, shows live tip/RCM diagnostics, and also disables adaptive trajectory slowdown.
+The physics follower smoothly slows plan-time advancement when tracking error, RCM error, or requested torque grows,
+so the commanded path does not run far ahead of the simulated arm.
+`physics_check.py --sweep` runs the full circle at several scales and reports the metrics for each;
+`--no-torque-rate-limit` disables torque slew limiting for A/B comparisons. This is a comparison, not an automatic
+safe-speed decision. Use `--contact` to include contact with the simulated board. This simulated controller is not
+the FR3's libfranka controller and does not establish
+real-robot safety or speed.
 
 ## Files
 
@@ -31,8 +93,10 @@ The terminal prints the circle diameter and, for manual poses, the tilt, axis di
 | `sim_model.py` | `build_model(board, hole)` builds the MuJoCo model; `ik(...)` poses the arm (damped least squares) |
 | `board.py` | Board frame from `calib/board.yaml` (base <-> board coordinates) |
 | `hole.py` | Hole from `calib/hole.yaml`; `rcm_pose(...)`: tip pose with the pen axis through the hole centre (docs/PLAN.md) |
-| `view.py` | Viewer (kinematic: the arm is posed by IK, no physics) |
-| `test_model.py` | Builds the model, checks tool length, reach through the hole (joint limits, clearance against the app's funnel formula, flange height), hole-edge contact and that physics steps |
+| `view.py` | Viewer with kinematic preview or torque-controlled MuJoCo physics playback |
+| `physics.py` | Cartesian impedance control, torque-rate limiting, and saturation diagnostics |
+| `physics_check.py` | Headless full maximum-circle dynamics check with collision/clearance report |
+| `test_model.py` | Builds the model, checks tool length, reach through the hole (joint limits, clearance against the app's funnel formula, flange height), hole-edge contact and physics tracking |
 | `calib/board.yaml` | Board pose in the robot base frame |
 | `calib/hole.yaml` | Hole centre c and plate normal in the robot base frame (format of `hole_calibration/README.md`) |
 | `../cad/RCM_tool.STL`, `../cad/RCM_assembly.STL` | Tool and hole plate meshes (CAD, mm), used as they are |
@@ -93,7 +157,8 @@ A real `hole_calibration.yaml` in the same format can replace the file.
 at least 0.17 mm clearance for the tube, and the flange disc ≥ 91 mm from the plate (setup: 30 mm) (`test_model.py`).
 
 ## What is not in it (yet)
-- No controller: the viewer poses the arm with IK. For physics, step `mujoco.mj_step` with torques in `data.ctrl[:7]`.
+- The physics mode uses a simple simulated Cartesian impedance controller, not the FR3's libfranka controller. It
+  does not certify real-robot tracking or a safe maximum drawing speed.
 - No ink on the board, no camera.
 - The masses and the pen diameter are estimates (MEASURE in `config.py`).
 - No insertion move: the viewer starts with the tube already through the hole (the pen and the Ø 19 tube do pass

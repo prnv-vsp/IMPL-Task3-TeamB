@@ -29,6 +29,17 @@ class Hole:
         r = self.centre - np.asarray(p, float)
         return float(np.linalg.norm(r - (r @ z) * z))
 
+    def clearance(self, tilt, shaft_diameter):
+        """Room per side between the tilted shaft and the funnel hole edge."""
+        t = abs(tilt)
+        if self.fillet <= 0:
+            return self.diameter / 2 * np.cos(t) - self.thickness / 2 * np.sin(t) - shaft_diameter / 2
+        h = np.linspace(0.0, self.thickness, 201)
+        k = np.minimum(h, self.fillet)
+        radius = self.diameter / 2 + self.fillet - np.sqrt(self.fillet ** 2 - k ** 2)
+        side = h * np.tan(t) + shaft_diameter / 2 / np.cos(t)
+        return float((radius - side).min() * np.cos(t))
+
 
 def rot_min(a, b):
     """Smallest rotation taking unit vector a onto unit vector b (Rodrigues)."""

@@ -22,6 +22,7 @@ from hole import Hole, rcm_pose, rot_min
 
 _VISUAL = dict(contype=0, conaffinity=0, group=2)
 _CONTACT = dict(friction=[0.3, 0.005, 0.0001], solref=[0.02, 1.5], priority=1)
+_SLIDING_TOOL = dict(friction=[0.05, 0.005, 0.0001])
 _CYL = mujoco.mjtGeom.mjGEOM_CYLINDER
 
 
@@ -30,8 +31,9 @@ def build_model(
     hole: Hole | None = None,
     tip_from_flange=C.TIP_FROM_FLANGE,
     drawing_circle_diameter=C.DRAW_CIRCLE_DEFAULT,
+    include_environment=True,
 ) -> mujoco.MjModel:
-    """hole=None: no plate. tip_from_flange: flange face -> pen tip (the pen sticks out of the tube)."""
+    """Build the arm and tool, optionally with the board and hole plate."""
     spec = mujoco.MjSpec.from_file(str(C.FR3_XML))
     spec.option.timestep = C.DT
     for act, tmax in zip(spec.actuators, C.TAU_MAX):      # Menagerie's position servos -> torque motors
@@ -42,9 +44,10 @@ def build_model(
     world = spec.worldbody
     world.add_light(pos=[0.4, -0.4, 2.0], dir=[0, 0, -1])
     world.add_light(pos=[1.5, 0.5, 1.0], dir=[-1, -0.3, -0.6], diffuse=[0.4] * 3)
-    _add_board(spec, board, hole, drawing_circle_diameter)
-    if hole is not None:
-        _add_hole_plate(spec, board, hole)
+    if include_environment:
+        _add_board(spec, board, hole, drawing_circle_diameter)
+        if hole is not None:
+            _add_hole_plate(spec, board, hole)
 
     # Tool along the flange z axis (body origin = flange face): CAD mesh to look at, simple shapes to collide
     tool = spec.body("fr3_link7").add_body(name="tool", pos=[0, 0, C.FLANGE_FROM_LINK7])
@@ -55,7 +58,7 @@ def build_model(
     tool.add_geom(name="tool_disc", type=_CYL, fromto=[0, 0, 0, 0, 0, C.DISC_LENGTH],
                   size=[C.DISC_DIAMETER / 2, 0, 0], mass=0, density=0, group=3)
     tool.add_geom(name="tube", type=_CYL, fromto=[0, 0, C.DISC_LENGTH, 0, 0, C.TUBE_END],
-                  size=[C.TUBE_DIAMETER / 2, 0, 0], mass=0, density=0, group=3)
+                  size=[C.TUBE_DIAMETER / 2, 0, 0], mass=0, density=0, group=3, **_SLIDING_TOOL)
     pen = tool.add_body(name="pen", pos=[0, 0, C.TUBE_END])
     out = tip_from_flange - C.TUBE_END                    # pen sticking out of the tube
     pen.add_geom(name="pen", type=_CYL, fromto=[0, 0, 0, 0, 0, out - 0.012],
@@ -232,8 +235,8 @@ def _add_hole_plate(spec, board, hole):
         world.add_geom(name=f"stand{j}", type=mujoco.mjtGeom.mjGEOM_MESH, meshname=f"stand{j}", pos=hole.centre,
                        quat=quat, rgba=orange, group=3)
 
-    _add_ring(spec, "rim", r0 + f, r0 + f + 0.002, t + 0.0003, hole.centre, quat, [0.85, 0.05, 0.05, 1])
-    world.add_site(name="hole", pos=hole.centre, quat=quat, size=[0.002, 0, 0], rgba=[1, 0, 0, 1], group=4)
+    _add_ring(spec, "rim", r0 + f, r0 + f + 0.002, t + 0.0003, hole.centre, quat, [0.8, 0.8, 0.8, 1])
+    world.add_site(name="hole", pos=hole.centre, quat=quat, size=[0.002, 0, 0], rgba=[0.8, 0.8, 0.8, 1], group=4)
 
 
 def _add_ring(spec, name, r0, r1, z, pos, quat, rgba, n=96):
@@ -283,6 +286,8 @@ def ik(m, d, p_des, R_des, site="tcp", iters=300):
         mujoco.mju_mat2Quat(q, (R_des @ d.site_xmat[sid].reshape(3, 3).T).ravel())
         mujoco.mju_quat2Vel(er, q, 1.0)
         e = np.r_[p_des - d.site_xpos[sid], er]
+        if np.linalg.norm(e[:3]) < 1e-7 and np.linalg.norm(e[3:]) < 1e-6:
+            break
         mujoco.mj_jacSite(m, d, jp, jr, sid)
         J = np.vstack([jp[:, :7], jr[:, :7]])
         d.qpos[:7] += J.T @ np.linalg.solve(J @ J.T + 1e-4 * np.eye(6), e)

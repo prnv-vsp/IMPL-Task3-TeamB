@@ -23,6 +23,7 @@ _mm = lambda v: float(v) / 1000.0
 # --- Simulation
 DT = 0.001                                               # 1 kHz, same as the real FR3 (FCI)
 TAU_MAX = np.array([87, 87, 87, 87, 12, 12, 12], float)  # Nm, FR3 joint torque limits
+TAU_RATE_MAX = 1000.0                                    # Nm/s, FR3 joint torque-rate limit
 
 # --- Tool (CAD): flange disc, tube to 257.5 mm, the pen sticks out of the tube (no Franka Hand)
 FLANGE_FROM_LINK7 = 0.107        # flange face along link7 z (Franka's URDF)
