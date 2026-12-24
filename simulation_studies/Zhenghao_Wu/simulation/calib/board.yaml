@@ -1,0 +1,13 @@
+# Sim board (TASK2 repo, impedance_sim/calib/sim_board.yaml): 450 x 300 mm between the
+# marker centres, flat, top face 1 cm below the robot base, on the robot's right (-y).
+# Robot base frame, metres. A real calibration in the same format can replace this file.
+marker_centres_base:
+  0: [0.15, -0.55, -0.01]
+  1: [0.60, -0.55, -0.01]
+  2: [0.60, -0.25, -0.01]
+  3: [0.15, -0.25, -0.01]
+T_base_drawing:
+  - [1.0, 0.0, 0.0, 0.15]
+  - [0.0, 1.0, 0.0, -0.55]
+  - [0.0, 0.0, 1.0, -0.01]
+  - [0.0, 0.0, 0.0, 1.0]

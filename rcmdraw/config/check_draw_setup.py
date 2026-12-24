@@ -1,4 +1,4 @@
-"""What the rcmdraw UI will draw with: board, hole, pen. Run from ~/Desktop/IMPL-Task3-TeamB/rcmdraw:
+"""What the rcmdraw UI will draw with: board, hole, pen. Run from rcmdraw:
     .venv/bin/python config/check_draw_setup.py [BOARD] [HOLE]
 """
 import sys

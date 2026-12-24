@@ -2,7 +2,7 @@
 """Save the plane the pen touched (tcp_touch.local.yaml) as corrected_plane_pen.yaml, in rcmdraw's
 board-calibration format (T_base_drawing, marker_centres_base, plane_normal_form, board, touch).
 
-    cd ~/Desktop/IMPL-Task3-TeamB/rcmdraw/config && python3 save_corrected_plane.py [TOUCH] [OUT]
+    cd rcmdraw/config && python3 save_corrected_plane.py [TOUCH] [OUT]
 defaults: TOUCH = tcp_touch.local.yaml, OUT = corrected_plane_pen.yaml (both next to this script).
 An existing OUT is kept as OUT.bak-<time>. Valid for drawing with the same pen length as the touch run.
 """

@@ -3,7 +3,7 @@
 The app for drawing through the hole. Large parts come from EraseBot (erasing assignment), without erasing, ink
 detection, tool station and gripper.
 
-Videos of the lab runs and screenshots of the UI: [Results](../README.md#results) in the top-level README.
+Videos of the lab runs and screenshots of the UI: [Videos](../README.md#videos) in the top-level README.
 
 ## Folders
 

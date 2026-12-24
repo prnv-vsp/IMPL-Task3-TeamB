@@ -1,0 +1,177 @@
+"""Robot mode: connection and live pose, home pose (show, take the current pose, go there), dimensions."""
+from __future__ import annotations
+
+import numpy as np
+import streamlit as st
+
+from .. import config
+from ..robot import home
+from ..robot.pose import MONITOR
+from ..robot.rcm import Hole
+from . import state
+
+
+def page() -> None:
+    left, right = st.columns(2, gap="large")
+    with left:
+        _connection()
+        _home()
+    with right:
+        _dimensions()
+
+
+# ---------------------------------------------------------------- connection
+def _connect() -> None:
+    ss = st.session_state
+    try:
+        import pylibfranka  # noqa: F401
+    except ImportError:
+        state.flash("error", "pylibfranka is not installed (requirements-robot.txt, lab PC).")
+        return
+    MONITOR.start(ss.robot_ip)
+    state.log(f"Connecting to {ss.robot_ip}")
+
+
+def _connection() -> None:
+    ss = st.session_state
+    st.subheader("Connection")
+    busy = state.ROBOT.status().running
+    c = st.columns([2, 1, 1], vertical_alignment="bottom")
+    c[0].text_input("Robot IP", key="robot_ip")
+    c[1].button("Connect", on_click=_connect, type="primary", width="stretch", disabled=busy or MONITOR.running)
+    c[2].button("Disconnect", on_click=MONITOR.stop, width="stretch", disabled=not MONITOR.running)
+    st.caption("Desk: FCI on, brakes open. Connect only reads the pose; it never moves the robot.")
+
+    @st.fragment(run_every=0.5 if MONITOR.running else None)
+    def pose():
+        if MONITOR.error:
+            st.error(f"Robot: {MONITOR.error}")
+            return
+        p = MONITOR.pose
+        if p is None:
+            st.caption("Connecting …" if MONITOR.running else "Not connected.")
+            return
+        with st.container(border=True):
+            c = st.columns(3)
+            c[0].metric("Mode", p.mode)
+            c[1].metric("Pen from straight down", f"{p.tool_down_deg:.1f}°")
+            c[2].metric("External force", f"{np.linalg.norm(p.f_ext):.1f} N")
+            st.caption("Joints: " + ", ".join(f"{v:.1f}°" for v in p.q_deg))
+            st.caption("EE (as set in Desk): " + ", ".join(f"{v * 1000:.1f}" for v in p.position) + " mm")
+            if p.errors:
+                st.warning(p.errors)
+    pose()
+
+
+# ---------------------------------------------------------------- home
+def _take_home() -> None:
+    try:
+        home.save(MONITOR.pose.q_deg, "taken from the robot")
+        state.flash("success", "Home pose saved (config/robot_home.json).")
+    except ValueError as exc:
+        state.flash("error", str(exc))
+
+
+def _go_home() -> None:
+    ss = st.session_state
+    try:
+        state.ROBOT.start({"kind": "home", "robot_ip": ss.robot_ip}, name="Go to home")
+        state.log("Go to home")
+    except Exception as exc:
+        state.flash("error", f"Could not start: {exc}", exc)
+
+
+def _home() -> None:
+    st.subheader("Home pose")
+    data = home.load()
+    st.markdown(f"`{', '.join(f'{v:.1f}' for v in data['q_deg'])}` °")
+    st.caption(f"{data.get('source', '')}" + (f" · {data['stamp']}" if data.get("stamp") else "")
+               + " · The camera should see all 4 markers from here, and the pen be out of the hole.")
+    runner = state.ROBOT
+    busy = runner.status().running
+    c = st.columns(3)
+    c[0].button("Go to home", on_click=_go_home, type="primary", width="stretch", disabled=busy,
+                help="Slow joint move with the robot's own controller. Stop brakes smoothly.")
+    c[1].button("Stop", on_click=runner.stop, width="stretch", disabled=not busy)
+    c[2].button("Use the current pose", on_click=_take_home, width="stretch", disabled=MONITOR.pose is None,
+                help="Guide the arm there by hand (Desk), connect, then take the pose.")
+    with st.expander("Type the home pose"):
+        text = st.text_input("7 joint angles (degrees)", ", ".join(f"{v:.1f}" for v in data["q_deg"]))
+        if st.button("Save the typed pose"):
+            try:
+                home.save(home.parse(text), "typed in the UI")
+                state.flash("success", "Home pose saved.")
+                st.rerun()
+            except ValueError as exc:
+                st.error(str(exc))
+
+    @st.fragment(run_every=0.3 if busy else None)
+    def progress():
+        s = runner.status()
+        if s.state == "idle":
+            return
+        st.progress(min(max(s.progress, 0.0), 1.0), text=f"{runner.name} · {s.state} · {s.message}")
+        if s.state == "error":
+            st.error(s.message)
+        if s.log:
+            with st.expander("Robot log (also in the log below)", expanded=s.state == "error"):
+                st.code("\n".join(s.log[-40:]), language=None)
+        if busy and not s.running:
+            st.rerun()
+    progress()
+
+
+# ---------------------------------------------------------------- dimensions
+def _num(label, value, lo, hi, step, help=None):
+    """number_input that allows an empty value (None = not measured)."""
+    return st.number_input(label, lo, hi, None if value is None else float(value), step, help=help,
+                           placeholder="not measured")
+
+
+def _dimensions() -> None:
+    ss = st.session_state
+    s = ss.setup
+    st.subheader("Dimensions")
+    with st.form("dimensions", border=True):
+        c1, c2 = st.columns(2)
+        default = c1.number_input("Drawing circle, default (mm)", 20.0, 300.0,
+                                  float(s["draw_circle"]["default_mm"]), 5.0)
+        maximum = c2.number_input("Drawing circle, max (mm)", 20.0, 300.0, float(s["draw_circle"]["max_mm"]), 5.0)
+        with c1:
+            diameter = st.number_input("Hole diameter (mm)", 5.0, 50.0, float(s["hole"].get("diameter_mm", 21.0)), 0.5)
+            thickness = _num("Plate thickness (mm)", s["hole"].get("plate_thickness_mm"), 0.0, 30.0, 0.5)
+            fillet = st.number_input("Hole top edge rounding (mm)", 0.0, 30.0, float(s["hole"].get("fillet_mm") or 0.0),
+                                     0.5, help="0: straight hole, centre mid-plate. > 0: funnel, narrowest at the "
+                                               "bottom face, the centre there (our printed plate: R5).")
+            length = _num("Pen length, flange → tip (mm)", s["pen"].get("length_mm"), 50.0, 600.0, 1.0,
+                          help="Comes from the touch calibration through the hole.")
+        with c2:
+            clearance = st.number_input("Keep from the hole edge (mm)", 0.0, 10.0,
+                                        float(s["hole"].get("min_clearance_mm", 0.1)), 0.05)
+            shaft = _num("Shaft diameter at the hole (mm)", s["pen"].get("shaft_diameter_mm"), 1.0, 40.0, 0.5)
+            flange = st.number_input("Flange above the plate (mm)", 0.0, 200.0,
+                                     float(s["pen"].get("flange_above_plate_mm", 30.0)), 5.0)
+        if st.form_submit_button("Save", type="primary"):
+            if default > maximum:
+                st.error("The default circle must not be larger than the max.")
+            else:
+                s["draw_circle"].update(default_mm=default, max_mm=maximum)
+                s["hole"].update(diameter_mm=diameter, plate_thickness_mm=thickness, fillet_mm=fillet,
+                                 min_clearance_mm=clearance)
+                s["pen"].update(shaft_diameter_mm=shaft, length_mm=length, flange_above_plate_mm=flange)
+                config.save_setup(s)
+                state.reload_calibrations()
+                state.flash("success", "Dimensions saved (config/rcm_setup.local.yaml, this PC).")
+                st.rerun()
+    h = state.geometry()[1].height
+    if s["pen"].get("shaft_diameter_mm"):
+        hole = Hole(centre=np.zeros(3), diameter=s["hole"]["diameter_mm"] / 1000,
+                    thickness=(s["hole"].get("plate_thickness_mm") or 0) / 1000,
+                    fillet=(s["hole"].get("fillet_mm") or 0) / 1000)
+        th = hole.max_tilt(s["pen"]["shaft_diameter_mm"] / 1000, s["hole"].get("min_clearance_mm", 0.1) / 1000)
+        st.caption(f"The hole allows {np.degrees(th):.1f}° tilt → a circle of at most "
+                   f"{2000 * h * np.tan(th):.0f} mm at {h * 1000:.0f} mm height.")
+    else:
+        st.caption("Enter the shaft diameter to see how far the hole lets the pen tilt.")
+    st.caption("Pen touch calibration through the hole: comes with the robot runner.")
+

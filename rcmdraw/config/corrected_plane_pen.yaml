@@ -124,7 +124,7 @@ T_base_drawing:
 method: pen touch, 5 points, pen 336.3 mm from the flange
 stamp: '2026-12-07 17:24:51'
 touch:
-  source: /home/tum-impl-pc2/Desktop/IMPL-Task3-TeamB/rcmdraw/config/tcp_touch.local.yaml
+  source: rcmdraw/config/tcp_touch.local.yaml
   touch_stamp: '2026-12-07 17:21:18'
   pen_flange_length_mm: 336.3
   pen_flange_length_estimate_mm: 353.6573873530729
