@@ -5,10 +5,10 @@ through it at increasing speed. Both run on the MuJoCo model of the FR3.
 
 | Part | By | Start here |
 |---|---|---|
-| [Largest circle through the hole, and its speed](Kai/) | Kai | [`Kai/simulation/README.md`](Kai/simulation/README.md) |
+| [Largest circle through the hole, and its speed](Kai/) | Kai Sun | [`Kai/simulation/README.md`](Kai/simulation/README.md) |
 | [Finding the hole with the flange camera](Zhenghao_Wu/) | Zhenghao Wu | [`Zhenghao_Wu/simulation/README.md`](Zhenghao_Wu/simulation/README.md) |
 
-## Kai: largest circle through the hole, and its speed
+## Kai Sun: largest circle through the hole, and its speed
 
 Computes the largest circle that keeps the tube clear of the hole edge, and draws it with a torque controller
 that holds the RCM. The speed can be raised separately for the hole passage, the moves and the circle.

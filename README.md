@@ -11,11 +11,11 @@ helix in free space, as in the assignment text, is not part of this submission.
 
 | Member | Part |
 |---|---|
-| Timo | Repository and the rcmdraw app (UI, plan preview, hand-eye and touch calibration), RCM motion planning, force control for reliable drawing on the robot (1 kHz loop, rate limiter), README and videos |
-| Yash | Calibration of the board plane and the pen's TCP: 3-point method and force-based touch method |
-| Pranav | Simulation setup and RCM testing, RCM drawing with position control and calibration on the robot, 3-point method together with Yash |
-| Wu | Camera-based hole localisation: finds the hole with the flange camera and corrects its position before the pen goes in |
-| Kai | Largest safe circle through the hole and its drawing speed, RCM torque controller, collision and clearance detection |
+| Timo Leon Matuszewski | Repository and the rcmdraw app (UI, plan preview, hand-eye and touch calibration), RCM motion planning, force control for reliable drawing on the robot (1 kHz loop, rate limiter), README and videos |
+| Yashovardhan Reddy Alladu | Calibration of the board plane and the pen's TCP: 3-point method and force-based touch method |
+| Swaminath Pranav Venkata Ramanan | Simulation setup and RCM testing, RCM drawing with position control and calibration on the robot, 3-point method together with Yashovardhan |
+| Zhenghao Wu | Camera-based hole localisation: finds the hole with the flange camera and corrects its position before the pen goes in |
+| Kai Sun | Largest safe circle through the hole and its drawing speed, RCM torque controller, collision and clearance detection |
 
 ## How to start the program
 
@@ -88,7 +88,7 @@ Two parts that extend the RCM task (details and how to run: `rcm_extensions` fol
 
 - **Zhenghao Wu, camera-based hole localisation:** the robot finds the hole with its flange camera and corrects a wrong
   hole calibration before inserting the pen.
-- **Kai, largest circle and drawing speed:** computes the largest circle the tube can draw without touching the hole edge,
+- **Kai Sun, largest circle and drawing speed:** computes the largest circle the tube can draw without touching the hole edge,
   and tracks it at increasing speed with an RCM torque controller and collision detection.
 
 ## Videos
