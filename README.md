@@ -14,8 +14,8 @@ helix in free space, as in the assignment text, is not part of this submission.
 | Timo | Repository and the rcmdraw app (UI, plan preview, hand-eye and touch calibration), RCM motion planning, force control for reliable drawing on the robot (1 kHz loop, rate limiter), README and videos |
 | Yash | Calibration of the board plane and the pen's TCP: 3-point method and force-based touch method |
 | Pranav | Simulation setup and RCM testing, RCM drawing with position control and calibration on the robot, 3-point method together with Yash |
-| Wu | Camera-based hole localisation: finds the hole with the flange camera and corrects its position before the pen goes in ([`rcm_extensions/Zhenghao_Wu/`](rcm_extensions/Zhenghao_Wu/)) |
-| Kai | Largest safe circle through the hole and its drawing speed, RCM torque controller, collision and clearance detection ([`rcm_extensions/Kai/`](rcm_extensions/Kai/)) |
+| Wu | Camera-based hole localisation: finds the hole with the flange camera and corrects its position before the pen goes in |
+| Kai | Largest safe circle through the hole and its drawing speed, RCM torque controller, collision and clearance detection |
 
 ## How to start the program
 
@@ -84,7 +84,7 @@ Jacobian.
 
 ## RCM extensions
 
-Two parts that extend the RCM task ([details and how to run](rcm_extensions/README.md)):
+Two parts that extend the RCM task (details and how to run: `rcm_extensions` folder):
 
 - **Zhenghao Wu, camera-based hole localisation:** the robot finds the hole with its flange camera and corrects a wrong
   hole calibration before inserting the pen.
