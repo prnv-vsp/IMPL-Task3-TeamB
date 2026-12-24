@@ -11,11 +11,11 @@ helix in free space, as in the assignment text, is not part of this submission.
 
 | Member | Part |
 |---|---|
-| Yash | MuJoCo model with the hole plate and the CAD tool, pen length (TCP) calibration |
-| Wu | Finding the hole with the flange camera, in simulation ([`simulation_studies/Zhenghao_Wu/`](simulation_studies/Zhenghao_Wu/)) |
-| Kai | Largest circle through the hole and its speed, in simulation ([`simulation_studies/Kai/`](simulation_studies/Kai/)) |
-| Pranav | Drawing through the hole in simulation, circle fit for the hole calibration, drawing from the command line, position control option |
-| Timo | UI, RCM motion planning, control on the robot (1 kHz loop, force control, rate limiter), integration |
+| Timo | Repository and the rcmdraw app (UI, plan preview, hand-eye and touch calibration), RCM motion planning, reliable drawing on the robot (position and force control, 1 kHz loop, rate limiter), README and videos |
+| Yash | Calibration of the board plane and the pen's TCP: 3-point method and force-based touch method |
+| Pranav | Simulation setup and RCM testing, RCM drawing with position control and calibration on the robot, 3-point method together with Yash |
+| Wu | Camera-based hole localisation: finds the hole with the flange camera and corrects its position before the pen goes in ([`rcm_extensions/Zhenghao_Wu/`](rcm_extensions/Zhenghao_Wu/)) |
+| Kai | Largest safe circle through the hole and its drawing speed, RCM torque controller, collision and clearance detection ([`rcm_extensions/Kai/`](rcm_extensions/Kai/)) |
 
 ## How to start the program
 
@@ -82,12 +82,14 @@ Jacobian.
 | Rate limiter | `rcmdraw/rcmdraw/robot/rate_limit.py` |
 | 3D plot of a saved run | `rcmdraw/config/plot_run_3d.py` |
 
-## Simulation studies
+## RCM extensions
 
-Two further studies by team members, both in the MuJoCo simulation ([overview and how to run](simulation_studies/README.md)):
+Two parts that extend the RCM task ([details and how to run](rcm_extensions/README.md)):
 
-- **Kai:** the largest circle that fits through the hole, and how fast it can be drawn, with collision detection.
-- **Zhenghao Wu:** finding the hole with the camera on the flange and correcting a wrong hole calibration.
+- **Zhenghao Wu, camera-based hole localisation:** the robot finds the hole with its flange camera and corrects a wrong
+  hole calibration before inserting the pen.
+- **Kai, largest circle and drawing speed:** computes the largest circle the tube can draw without touching the hole edge,
+  and tracks it at increasing speed with an RCM torque controller and collision detection.
 
 ## Videos
 
