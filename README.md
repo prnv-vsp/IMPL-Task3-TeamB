@@ -11,7 +11,7 @@ helix in free space, as in the assignment text, is not part of this submission.
 
 | Member | Part |
 |---|---|
-| Timo | Repository and the rcmdraw app (UI, plan preview, hand-eye and touch calibration), RCM motion planning, reliable drawing on the robot (position and force control, 1 kHz loop, rate limiter), README and videos |
+| Timo | Repository and the rcmdraw app (UI, plan preview, hand-eye and touch calibration), RCM motion planning, force control for reliable drawing on the robot (1 kHz loop, rate limiter), README and videos |
 | Yash | Calibration of the board plane and the pen's TCP: 3-point method and force-based touch method |
 | Pranav | Simulation setup and RCM testing, RCM drawing with position control and calibration on the robot, 3-point method together with Yash |
 | Wu | Camera-based hole localisation: finds the hole with the flange camera and corrects its position before the pen goes in ([`rcm_extensions/Zhenghao_Wu/`](rcm_extensions/Zhenghao_Wu/)) |
